@@ -1,0 +1,48 @@
+# The load generator's identity in sandbox-poc. The run scripts apply this
+# before a test and delete it in cleanup.
+#
+# The router authenticates every request through TokenReview, so the Job's
+# own projected ServiceAccount token is its router credential. The Role lets
+# the create command make and watch the test's Sandboxes and SandboxClaims and
+# read the template and its NetworkPolicy, all in sandbox-poc only.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scale-loadgen
+  namespace: sandbox-poc
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scale-loadgen
+  namespace: sandbox-poc
+rules:
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["create", "get", "list", "watch"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["create", "get", "list", "watch"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxtemplates"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scale-loadgen
+  namespace: sandbox-poc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scale-loadgen
+subjects:
+  - kind: ServiceAccount
+    name: scale-loadgen
+    namespace: sandbox-poc

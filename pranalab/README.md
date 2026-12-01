@@ -24,7 +24,7 @@ This directory owns what runs inside the cluster.
 | `pranalab-apf-levels` | `agent-sandbox-system` | [`manifests/apf-levels`](manifests/apf-levels): the two APF priority levels from `examples/apf-insulation`, at 20 and 10 shares instead of upstream's 40 and 25. GKE's `flowcontrol-guardrails` webhook allows custom levels only 30 shares in total here, and it rejects a FlowSchema whose level does not exist yet, so the levels go first in their own release. |
 | `pranalab-base` | `agent-sandbox-system` | [`manifests/base`](manifests/base): the `sandbox-poc` namespace, the `agent-sandbox-config` ConfigMap and the APF FlowSchemas from `examples/apf-insulation`. |
 | `agent-sandbox` | `agent-sandbox-system` | The controller chart (`helm/`) with its CRDs, extensions on, the sustained high-throughput profile from `docs/performance-tuning.md`, tracing off, on the `system` pool. |
-| `pranalab-platform` | `agent-sandbox-system` | [`manifests/platform`](manifests/platform): the router's CA and certificate, Managed Prometheus `PodMonitoring` and `Rules`, the router's internal load balancer, and the `gvisor-burstable` and `gvisor-swap-burstable` SandboxTemplates with empty warm pools in `sandbox-poc`. |
+| `pranalab-platform` | `agent-sandbox-system` | [`manifests/platform`](manifests/platform): the router's CA and certificate, Managed Prometheus `PodMonitoring` and `Rules`, the router's internal load balancer, and the `gvisor-burstable`, `gvisor-swap-burstable` and `gvisor-tiny` SandboxTemplates with empty warm pools in `sandbox-poc`. |
 | `sandbox-router` | `agent-sandbox-system` | The router chart (`sandbox-router/helm/`): 2 replicas, `tokenreview` authorization that rejects tokenless requests, TLS, PodDisruptionBudget and NetworkPolicy, on the `system` pool. |
 
 `manifests/` holds two small local charts instead of loose YAML, because
@@ -124,6 +124,15 @@ helmfile -e offline template --include-crds
 
 [`tests/overcommit/`](tests/overcommit/README.md) holds the scaffolding for
 tests O1-O6.
+
+## Scale tests
+
+[`tests/scale/`](tests/scale/README.md) holds the phase-2 load generator and
+scripts (burst creation, warm claims, cold start, exec throughput through the
+router), and [`tests/scale/REPORT.md`](tests/scale/REPORT.md) their results.
+They use the `gvisor-tiny` SandboxTemplate from `manifests/platform`.
+`values/sandbox-router.yaml.gotmpl` reads the router's replica count from
+`ROUTER_REPLICAS` (default 2) so a test can change it through helmfile.
 
 ## Teardown
 

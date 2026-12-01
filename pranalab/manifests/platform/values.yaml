@@ -18,3 +18,15 @@ resources:
   limits:
     cpu: "2"
     memory: 2Gi
+
+# The scale tests' template (tests/scale): sandboxd as the workload, about 50m
+# CPU and 128Mi requested so that 1000 sandboxes fit in the 10 sandbox nodes.
+tinyTemplate:
+  name: gvisor-tiny
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi

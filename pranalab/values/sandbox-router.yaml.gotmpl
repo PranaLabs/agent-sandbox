@@ -9,7 +9,8 @@ image:
   repository: {{ .Values.images.router.repository }}
   tag: {{ .Values.images.router.tag }}
 
-replicaCount: 2
+# The scale tests ran once at 4 to see how the ceiling moves (tests/scale/REPORT.md).
+replicaCount: {{ env "ROUTER_REPLICAS" | default "2" }}
 
 authz:
   mode: tokenreview

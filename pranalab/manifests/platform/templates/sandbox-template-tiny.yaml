@@ -1,0 +1,79 @@
+{{- /*
+The phase-2 scale tests' SandboxTemplate. It follows topology A of
+examples/sandboxd-sandbox at v1.0.12: sandboxd's own image is the workload,
+so commands that the tests run through the ProcessService find a shell and
+coreutils there.
+
+Requests are small so that 1000 sandboxes fit in the 10 sandbox nodes; the
+Ray load test gave each sandbox 0.25 CPU and 512 MB. There is no pool
+nodeSelector: the gvisor RuntimeClass alone places the Pod on a gVisor node,
+in either pool. The empty warm pool lets the warm-claim test raise replicas
+and then return it to zero.
+*/ -}}
+{{- with .Values.tinyTemplate }}
+{{- $sandboxd := printf "%s:%s@%s" $.Values.images.sandboxd.repository $.Values.images.sandboxd.tag $.Values.images.sandboxd.digest }}
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Values.sandboxNamespace }}
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        scale.pranalab.ai/template: {{ .name }}
+    spec:
+      runtimeClassName: gvisor
+      tolerations:
+        - key: sandbox.gke.io/runtime
+          operator: Equal
+          value: gvisor
+          effect: NoSchedule
+      # The sandbox runs untrusted code and needs no API access.
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+      containers:
+        - name: sandboxd
+          image: {{ $sandboxd }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --root-dir=/workspace
+            - --rest-port=8080
+            - --grpc-port=9090
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          ports:
+            - containerPort: 8080
+            - containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+            periodSeconds: 2
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          emptyDir: {}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Values.sandboxNamespace }}
+spec:
+  replicas: 0
+  sandboxTemplateRef:
+    name: {{ .name }}
+{{- end }}
