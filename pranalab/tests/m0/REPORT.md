@@ -441,5 +441,13 @@ OOM。网关要把工作目录放到 `emptyDir` 上，并把 rootfs 写入算进
 ## 清理
 
 `cleanup.sh` 删除 `sandbox-poc` 中所有带 `m0.pranalab.ai/test` 的对象、PV `m0-filestore`、`m0-snapshots` 的
-PodSnapshotStorageConfig/Policy/Trigger 与 PodSnapshot，删除共享盘上的 `m0/`，再等待两个沙箱池回到 0 节点。最终状态见
-`results/cleanup-*/nodes-final.txt` 和下一节。
+PodSnapshotStorageConfig/Policy/Trigger 与 PodSnapshot，删除共享盘上的 `m0/`，再等待两个沙箱池回到 0 节点。
+
+2026-12-01 的清理结果（`results/cleanup-20261201t182517`）：`sandbox-poc` 中已没有带该标签的对象，也没有 PV、PodSnapshot 相关对象；
+快照桶 `gs://pranalab-dev-agent-sandbox-podsnapshots/` 为空；共享盘只剩原有的 `lost+found`。最终节点：
+
+```
+NAME                                     STATUS   ROLES    AGE   VERSION               GKE-NODEPOOL
+gke-agent-sandbox-system-2fd285a7-6hf0   Ready    <none>   10h   v1.36.5-gke.2370000   system
+gke-agent-sandbox-system-2fd285a7-j1rr   Ready    <none>   10h   v1.36.5-gke.2370000   system
+```
