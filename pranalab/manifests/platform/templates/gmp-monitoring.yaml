@@ -74,3 +74,43 @@ spec:
           annotations:
             summary: Sandbox router metrics targets are down
             description: Managed Prometheus has been unable to scrape any sandbox-router metrics target for 5 minutes.
+---
+# Per-sandbox OOM kills, evictions and restarts from our own kube-state-metrics
+# (release kube-state-metrics in helmfile.yaml.gotmpl). Under gVisor cAdvisor
+# exports no OOM events, so this is how O6 attributes them.
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: kube-state-metrics
+  namespace: agent-sandbox-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+      app.kubernetes.io/instance: kube-state-metrics
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+---
+# Per-sandbox swap from the kubelet's resource endpoint. Under gVisor the swap
+# is charged to the pod, not the container, so container-level swap reads 0
+# and only pod_swap_usage_bytes shows it (phase-1 O4, 2026-12-01). Kept to the
+# sandbox pools and to the swap and working-set series.
+apiVersion: monitoring.googleapis.com/v1
+kind: ClusterNodeMonitoring
+metadata:
+  name: kubelet-resource-swap
+spec:
+  selector:
+    matchExpressions:
+      - key: cloud.google.com/gke-nodepool
+        operator: In
+        values: ["gvisor", "gvisor-swap"]
+  endpoints:
+    - path: /metrics/resource
+      interval: 30s
+      metricRelabeling:
+        - sourceLabels: [__name__]
+          regex: "pod_swap_usage_bytes|pod_memory_working_set_bytes|node_swap_usage_bytes"
+          action: keep

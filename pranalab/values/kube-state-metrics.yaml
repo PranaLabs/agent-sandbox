@@ -1,0 +1,35 @@
+# Pinned by digest, like every other image here (v2.20.0, registry.k8s.io,
+# read 2026-12-01).
+image:
+  registry: registry.k8s.io
+  repository: kube-state-metrics/kube-state-metrics
+  tag: v2.20.0
+  sha: sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
+
+# Only the sandboxes' namespace and only what the overcommit tests (O6) need.
+namespaces: sandbox-poc
+collectors:
+  - pods
+metricAllowlist:
+  - kube_pod_container_status_last_terminated_reason
+  - kube_pod_container_status_restarts_total
+  - kube_pod_container_status_terminated_reason
+  - kube_pod_status_reason
+  - kube_pod_status_phase
+  - kube_pod_info
+
+nodeSelector:
+  cloud.google.com/gke-nodepool: system
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# Managed Prometheus scrapes it through the PodMonitoring in
+# manifests/platform/templates/gmp-monitoring.yaml.
+prometheus:
+  monitor:
+    enabled: false

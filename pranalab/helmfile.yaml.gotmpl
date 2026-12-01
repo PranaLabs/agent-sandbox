@@ -32,6 +32,8 @@ helmDefaults:
 repositories:
   - name: jetstack
     url: https://charts.jetstack.io
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
 
 releases:
   - name: cert-manager
@@ -86,6 +88,17 @@ releases:
           - op: replace
             path: /spec/template/spec/containers/0/image
             value: {{ .Values.images.controller.repository }}:{{ .Values.images.controller.tag }}@{{ .Values.images.controller.digest }}
+
+  # Our own kube-state-metrics, limited to the pod metrics that attribute OOM
+  # kills and evictions to a sandbox. GKE's managed package (infra #678, POD)
+  # exports only status_ready, waiting_reason, status_phase and unschedulable,
+  # not last_terminated_reason or restarts (checked 2026-12-01).
+  - name: kube-state-metrics
+    namespace: agent-sandbox-system
+    chart: prometheus-community/kube-state-metrics
+    version: 9.1.0
+    values:
+      - values/kube-state-metrics.yaml
 
   - name: pranalab-platform
     namespace: agent-sandbox-system
