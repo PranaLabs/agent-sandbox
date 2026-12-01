@@ -1,0 +1,66 @@
+# Values for the upstream controller chart (helm/ at v1.0.12).
+#
+# The chart renders the image as <repository>:<tag> and also writes the tag
+# into the app.kubernetes.io/version label, so a tag@digest value would be an
+# invalid label. helmfile.yaml therefore pins the digest with a JSON patch on
+# the Deployment, and the tag here only feeds the label.
+
+# manifests/base creates the namespace, so the agent-sandbox-config ConfigMap
+# can exist before the controller first starts and reads it.
+namespace:
+  create: false
+  name: agent-sandbox-system
+
+image:
+  repository: {{ .Values.images.controller.repository }}
+  tag: {{ .Values.images.controller.tag }}
+
+controller:
+  leaderElect: true
+  extensions: true
+  # Tracing stays off until an OTel collector exports to Cloud Trace.
+  enableTracing: false
+  # The sustained high-throughput profile from docs/performance-tuning.md at
+  # v1.0.12 (config H). Workers are 200/150/2/1: the template worker count
+  # keeps its default of 1.
+  apiConnections: 4
+  separateWatchConnection: true
+  sandboxConcurrentWorkers: 200
+  sandboxClaimConcurrentWorkers: 150
+  sandboxWarmPoolConcurrentWorkers: 2
+  sandboxWarmPoolMaxRefillRate: 100
+  cacheLabelSelectors: true
+  disableSandboxEvents: true
+  disableClaimEvents: true
+  disableClaimObservabilityAnnotations: true
+  # Deliberately unset: sandboxWarmPoolReplenishDelay (the docs show one
+  # transient claim failure draining the pool with it) and
+  # sandboxWriteBehindWindow (it costs +58% sustained p50).
+
+nodeSelector:
+  cloud.google.com/gke-nodepool: system
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+# The chart's ServiceMonitor and PrometheusRule need prometheus-operator CRDs.
+# Managed Prometheus uses manifests/platform's PodMonitoring and Rules instead.
+metrics:
+  serviceMonitor:
+    enabled: false
+  prometheusRule:
+    enabled: false

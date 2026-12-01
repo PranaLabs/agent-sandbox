@@ -1,0 +1,57 @@
+# Values for the upstream router chart (sandbox-router/helm/ at v1.0.12).
+# As for the controller, helmfile.yaml pins the image digest with a JSON patch
+# because the chart also writes the tag into a label.
+
+namespace:
+  name: agent-sandbox-system
+
+image:
+  repository: {{ .Values.images.router.repository }}
+  tag: {{ .Values.images.router.tag }}
+
+replicaCount: 2
+
+authz:
+  mode: tokenreview
+
+router:
+  extraArgs:
+    # In tokenreview mode the router lets tokenless requests through unless
+    # this is set. The PoC's acceptance test expects them to get 401.
+    - --authz-tokenreview-require-token=true
+
+# manifests/platform has cert-manager issue this Secret from the PoC's own CA.
+tls:
+  enabled: true
+  secretName: sandbox-router-tls
+
+# The chart's Service stays ClusterIP because the chart offers no Service
+# annotations. manifests/platform adds a separate internal LoadBalancer
+# Service; the org policy rules out external forwarding rules.
+service:
+  type: ClusterIP
+
+nodeSelector:
+  cloud.google.com/gke-nodepool: system
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  proxyIngressFrom:
+    - namespaceSelector: {}
+    # The internal load balancer delivers VPC clients from node addresses
+    # (externalTrafficPolicy: Cluster), which a namespaceSelector cannot match.
+    # This is the node subnet from infra envs/dev/agent-sandbox-gke/network.tf.
+    - ipBlock:
+        cidr: 10.80.0.0/20
+  metricsIngressFrom:
+    # The Managed Prometheus collectors run in gke-gmp-system.
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gke-gmp-system
+  # Left empty: the control plane's private endpoint address is known only
+  # after the cluster exists, so the API server rule stays port-only.
+  apiServerCIDRs: []

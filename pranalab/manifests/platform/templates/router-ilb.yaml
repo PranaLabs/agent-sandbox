@@ -1,0 +1,26 @@
+# An internal passthrough load balancer in front of the router, reachable
+# only from inside the PoC's VPC. The org policy forbids external forwarding
+# rules, and the router chart's Service takes no annotations, so this is a
+# second Service next to the chart's ClusterIP sandbox-router-svc.
+#
+# It exposes only the TLS port, so bearer tokens never cross the VPC in
+# clear text. The router's NetworkPolicy admits the node subnet, which is
+# where this load balancer's traffic arrives from.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-router-ilb
+  namespace: agent-sandbox-system
+  annotations:
+    networking.gke.io/load-balancer-type: "Internal"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Cluster
+  selector:
+    app.kubernetes.io/name: sandbox-router
+    app.kubernetes.io/component: sandbox-router
+  ports:
+    - name: proxy-tls
+      port: 443
+      targetPort: proxy-tls
+      protocol: TCP

@@ -1,0 +1,101 @@
+# The two PriorityLevelConfigurations from upstream examples/apf-insulation
+# at v1.0.12, split out of manifests/base/templates/apf-insulation.yaml.
+# GKE's flowcontrol-guardrails webhook rejects a FlowSchema whose priority
+# level does not exist yet, and Helm stops applying a batch at the first
+# rejection, so the levels must be a release of their own that the
+# FlowSchemas' release waits for. See the full rationale in that file.
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: agent-sandbox-critical
+  labels:
+    app: agent-sandbox-controller
+spec:
+  type: Limited
+  limited:
+    # 40 shares. Seats are FRACTIONS of the server-wide seat total:
+    #   seats(level) = shares(level) / sum(all levels' shares)
+    #                  x (--max-requests-inflight + --max-mutating-requests-inflight)
+    # On Kubernetes 1.35 the built-in mandatory+suggested levels sum to 245
+    # shares (catch-all 5, global-default 20, leader-election 10, node-high
+    # 40, system 30, workload-high 40, workload-low 100); adding critical=40
+    # and bulk=25 brings the total to 310, so critical gets 40/310 ~= 13% of
+    # the server's seats: ~77 seats at the apiserver defaults (400 read +
+    # 200 mutating = 600 seats), ~516 seats on a control plane tuned to
+    # 3000 read + 1000 mutating = 4000 seats. Size so that seats(critical)
+    # >= 2x the demand-seats high watermark measured at your peak claim rate
+    # (see docs/apf-insulation.md). Historical context: during the latency
+    # investigation, at PRE-optimization controller write volumes, a
+    # 300-claim simultaneous burst measured a 272-seat demand high watermark
+    # — above the 600-seat default server limits; the fix is raising the
+    # server limits, not the shares. Current optimized write volumes measure
+    # far lower demand (86-seat critical high watermark at 45 claims/s
+    # sustained) and do not saturate stock limits — this overlay is
+    # isolation for multi-tenant and higher-rate regimes, not a latency
+    # optimization at typical rates.
+    #
+    # PranaLabs PoC: upstream uses 40 here and 25 for bulk. GKE's
+    # flowcontrol-guardrails webhook lets custom levels add only 30 shares in
+    # total on this cluster (GKE 1.36.5, 2026-12-01: "requested shares ...
+    # exceed available shares"), so the PoC splits them 20 critical / 10 bulk.
+    # Critical still outweighs bulk, which is the property that matters.
+    nominalConcurrencyShares: 20
+    # Lend NOTHING from the critical level (0 = the v1 default, stated
+    # explicitly): the hot path's allocation is a hard floor that other
+    # levels can never borrow from, matching the guarantee the docs
+    # advertise. Any lendablePercent > 0 would let other levels (which
+    # default to an unbounded borrowingLimitPercent) hold part of these
+    # seats exactly when a burst starts.
+    lendablePercent: 0
+    limitResponse:
+      # Queue rather than reject: requests buffer up to queueLengthLimit
+      # per queue, and only overflow beyond that is rejected with 429.
+      # The controller retries a rejected adoption write with backoff, but
+      # it costs a full reconcile round-trip — so prefer queueing and watch
+      # the rejected-requests PromQL in docs/apf-insulation.md (it must
+      # stay zero).
+      type: Queue
+      queuing:
+        # This level serves a single flow (one ServiceAccount), so
+        # shuffle-sharding width is mostly irrelevant; 16 queues x hand size
+        # 4 are the upstream-suggested defaults for a dedicated level.
+        queues: 16
+        handSize: 4
+        # PER-QUEUE depth (not a total): sized to absorb a full burst's
+        # write storm across the flow's hand of queues; overflow beyond a
+        # full queue is rejected with 429.
+        queueLengthLimit: 100
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: agent-sandbox-bulk
+  labels:
+    app: agent-sandbox-controller
+spec:
+  type: Limited
+  limited:
+    # 25 shares = 25/310 ~= 8% of the server's seats (~48 seats at the
+    # 600-seat apiserver defaults, ~322 at 4000 seats). Replenishment bursts
+    # get real dedicated capacity, but always less than the critical level,
+    # so refill can never crowd out adoption writes. Same derivation as
+    # above: seats scale with the server-wide inflight limits, fractions
+    # preserved.
+    # PranaLabs PoC: 10, not upstream's 25; see the GKE budget note on the
+    # critical level.
+    nominalConcurrencyShares: 10
+    # Most bulk capacity is lendable back to the rest of the cluster when
+    # the pool is quiescent; refill is throughput work, not latency work.
+    lendablePercent: 75
+    limitResponse:
+      type: Queue
+      queuing:
+        # Same single-flow reasoning as the critical level.
+        queues: 16
+        handSize: 4
+        # PER-QUEUE depth: buffer replenishment batches up to this limit
+        # per queue; overflow beyond a full queue is rejected with 429 (a
+        # rejected create is retried by the pool controller anyway, at
+        # strictly higher total cost — keep rejections at zero).
+        queueLengthLimit: 100

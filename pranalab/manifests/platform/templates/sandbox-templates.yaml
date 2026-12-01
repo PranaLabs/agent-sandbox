@@ -1,0 +1,116 @@
+{{- /*
+Phase-1 SandboxTemplates for the overcommit tests. They follow topology B of
+examples/sandboxd-sandbox at v1.0.12: an initContainer copies the sandboxd
+binary out of the sandboxd image, and the workload image, which ships sh and
+stress-ng, runs it as its main process. Tests run stress-ng with kubectl exec,
+and sandboxd keeps the container alive and serves the ProcessService and file
+API for later tests.
+
+GKE taints gVisor nodes with sandbox.gke.io/runtime=gvisor:NoSchedule and
+serves the gvisor RuntimeClass. The nodeSelector keeps each template on its
+own pool, so the swap and no-swap results do not mix.
+*/ -}}
+{{- $sandboxd := printf "%s:%s@%s" .Values.images.sandboxd.repository .Values.images.sandboxd.tag .Values.images.sandboxd.digest }}
+{{- $stress := printf "%s:%s@%s" .Values.images.stress.repository .Values.images.stress.tag .Values.images.stress.digest }}
+{{- range .Values.sandboxTemplates }}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Values.sandboxNamespace }}
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        overcommit.pranalab.ai/template: {{ .name }}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector:
+        cloud.google.com/gke-nodepool: {{ .nodePool }}
+      tolerations:
+        - key: sandbox.gke.io/runtime
+          operator: Equal
+          value: gvisor
+          effect: NoSchedule
+      # The sandbox runs untrusted code and needs no API access.
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+      initContainers:
+        - name: install-sandboxd
+          image: {{ $sandboxd }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Requests below limits, so the init container does not make the
+          # Pod Guaranteed or raise its effective request above the workload's.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: sandboxd-bin
+              mountPath: /sandboxd-bin
+      containers:
+        - name: workload
+          image: {{ $stress }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /sandboxd-bin/sandboxd
+            - --root-dir=/workspace
+            - --rest-port=8080
+            - --grpc-port=9090
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $.Values.resources | nindent 12 }}
+          ports:
+            - containerPort: 8080
+            - containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+          volumeMounts:
+            # Read-only, so sandboxed commands cannot replace the binary that
+            # runs on the next container restart.
+            - name: sandboxd-bin
+              mountPath: /sandboxd-bin
+              readOnly: true
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: sandboxd-bin
+          emptyDir: {}
+        - name: workspace
+          emptyDir: {}
+---
+# No warm sandboxes: a SandboxClaim on this pool cold-starts from the template.
+# Tests that measure warm starts raise replicas themselves.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Values.sandboxNamespace }}
+spec:
+  replicas: 0
+  sandboxTemplateRef:
+    name: {{ .name }}
+{{- end }}

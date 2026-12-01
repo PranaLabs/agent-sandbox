@@ -1,0 +1,22 @@
+# Placeholder for offline rendering only (helmfile lint and template) before
+# images.sh has written images.lock.yaml. The all-zero digests do not exist,
+# so a release rendered from this file cannot start any Pod.
+#
+#   PRANALAB_IMAGES_LOCK=images.lock.placeholder.yaml helmfile template
+images:
+  controller:
+    repository: asia-southeast1-docker.pkg.dev/pranalab-infra/services/agent-sandbox-controller
+    tag: v1.0.12
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  router:
+    repository: asia-southeast1-docker.pkg.dev/pranalab-infra/services/sandbox-router-go
+    tag: v1.0.12
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  sandboxd:
+    repository: asia-southeast1-docker.pkg.dev/pranalab-infra/services/sandboxd
+    tag: v1.0.12
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  stress:
+    repository: asia-southeast1-docker.pkg.dev/pranalab-infra/services/agent-sandbox-stress
+    tag: v1
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

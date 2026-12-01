@@ -1,0 +1,7 @@
+# The namespace for the phase-1 SandboxTemplates, warm pools and the
+# overcommit tests' sandboxes. helmfile creates agent-sandbox-system itself,
+# as the release namespace of this chart.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sandbox-poc

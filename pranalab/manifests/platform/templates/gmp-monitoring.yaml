@@ -1,0 +1,76 @@
+# Managed Prometheus scrapes the controller and the router through these
+# PodMonitorings. They replace the charts' ServiceMonitor, which needs
+# prometheus-operator CRDs that Managed Prometheus does not use. Each target's
+# job label is the PodMonitoring's name, which the Rules below select on.
+#
+# Kubelet and cAdvisor metrics, which the overcommit tests read, need no
+# PodMonitoring: the cluster's monitoring_config collects them.
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: agent-sandbox-controller
+  namespace: agent-sandbox-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-sandbox
+      app.kubernetes.io/instance: agent-sandbox
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: sandbox-router
+  namespace: agent-sandbox-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-router
+      app.kubernetes.io/component: sandbox-router
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+---
+# The controller alert is the controller chart's PrometheusRule starter alert
+# at v1.0.12, with its namespace and service matchers replaced by the job
+# label: Managed Prometheus scopes a namespaced Rules object's queries to its
+# own namespace, and its targets carry no service label. The router alert is
+# the same check for the router, which its chart does not ship.
+#
+# Managed Prometheus evaluates these rules, but the alerts reach no one until
+# a managed Alertmanager receiver is configured. Until then, read them from the
+# ALERTS metric.
+apiVersion: monitoring.googleapis.com/v1
+kind: Rules
+metadata:
+  name: agent-sandbox-alerts
+  namespace: agent-sandbox-system
+spec:
+  groups:
+    - name: agent-sandbox-controller.rules
+      interval: 30s
+      rules:
+        - alert: AgentSandboxControllerMetricsTargetsDown
+          expr: |
+            absent(up{job="agent-sandbox-controller"}) or
+            max by (namespace, job) (up{job="agent-sandbox-controller"}) < 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Agent Sandbox controller metrics targets are down
+            description: Managed Prometheus has been unable to scrape any agent-sandbox-controller metrics target for 5 minutes.
+        - alert: SandboxRouterMetricsTargetsDown
+          expr: |
+            absent(up{job="sandbox-router"}) or
+            max by (namespace, job) (up{job="sandbox-router"}) < 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Sandbox router metrics targets are down
+            description: Managed Prometheus has been unable to scrape any sandbox-router metrics target for 5 minutes.

@@ -1,0 +1,108 @@
+# In-cluster components of the agent-sandbox PoC on the isolated GKE cluster
+# agent-sandbox (project pranalab-dev-agent-sandbox). See README.md for the
+# prerequisites and the apply and teardown order.
+#
+#   helmfile apply                       apply with images.lock.yaml
+#   helmfile -e offline template         render with the placeholder digests
+#
+# The .gotmpl extension makes helmfile v1 render this file as a template, which
+# the digests read from the lock file need.
+#
+# The upstream charts come from git at the commit of tag v1.0.12, because
+# upstream publishes no chart repository and this fork's own helm/ follows
+# main.
+
+environments:
+  default:
+    values:
+      - images.lock.yaml
+  # Offline rendering before images.sh has run. Its digests do not exist.
+  offline:
+    values:
+      - images.lock.placeholder.yaml
+---
+helmDefaults:
+  # Every helm call names this cluster's context, whatever the current
+  # context is. Production lives in another project and never matches it.
+  kubeContext: gke_pranalab-dev-agent-sandbox_asia-southeast1-b_agent-sandbox
+  wait: true
+  waitForJobs: true
+  timeout: 600
+
+repositories:
+  - name: jetstack
+    url: https://charts.jetstack.io
+
+releases:
+  - name: cert-manager
+    namespace: cert-manager
+    createNamespace: true
+    chart: jetstack/cert-manager
+    version: v1.21.3
+    values:
+      - values/cert-manager.yaml
+
+  # The namespace, the agent-sandbox-config ConfigMap and the APF overlay. They
+  # come before the controller, which reads the ConfigMap only at startup.
+  # APF priority levels first: GKE rejects a FlowSchema that names a level that
+  # does not exist yet, and Helm stops a batch at the first rejection.
+  - name: pranalab-apf-levels
+    namespace: agent-sandbox-system
+    createNamespace: true
+    chart: ./manifests/apf-levels
+
+  - name: pranalab-base
+    namespace: agent-sandbox-system
+    createNamespace: true
+    chart: ./manifests/base
+    needs:
+      - agent-sandbox-system/pranalab-apf-levels
+
+  # The release name is part of the controller's pod labels, which the
+  # PodMonitoring in manifests/platform selects on.
+  - name: agent-sandbox
+    namespace: agent-sandbox-system
+    chart: git::https://github.com/kubernetes-sigs/agent-sandbox.git@helm?ref=4863a629bd6ea0c53a70c1712c46058f4b46f81b
+    needs:
+      - agent-sandbox-system/pranalab-base
+    values:
+      - values/agent-sandbox.yaml.gotmpl
+    # The chart renders the image from a tag only; pin the digest here.
+    jsonPatches:
+      - target:
+          group: apps
+          version: v1
+          kind: Deployment
+          name: agent-sandbox-controller
+        patch:
+          - op: replace
+            path: /spec/template/spec/containers/0/image
+            value: {{ .Values.images.controller.repository }}:{{ .Values.images.controller.tag }}@{{ .Values.images.controller.digest }}
+
+  - name: pranalab-platform
+    namespace: agent-sandbox-system
+    chart: ./manifests/platform
+    needs:
+      - cert-manager/cert-manager
+      - agent-sandbox-system/agent-sandbox
+    values:
+      - images:
+          {{- toYaml .Values.images | nindent 10 }}
+
+  - name: sandbox-router
+    namespace: agent-sandbox-system
+    chart: git::https://github.com/kubernetes-sigs/agent-sandbox.git@sandbox-router/helm?ref=4863a629bd6ea0c53a70c1712c46058f4b46f81b
+    needs:
+      - agent-sandbox-system/pranalab-platform
+    values:
+      - values/sandbox-router.yaml.gotmpl
+    jsonPatches:
+      - target:
+          group: apps
+          version: v1
+          kind: Deployment
+          name: sandbox-router
+        patch:
+          - op: replace
+            path: /spec/template/spec/containers/0/image
+            value: {{ .Values.images.router.repository }}:{{ .Values.images.router.tag }}@{{ .Values.images.router.digest }}

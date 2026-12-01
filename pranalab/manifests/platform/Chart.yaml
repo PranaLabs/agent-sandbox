@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pranalab-poc-platform
+description: Router TLS, Managed Prometheus monitoring, the router's internal load balancer, and the phase-1 SandboxTemplates.
+type: application
+version: 0.1.0

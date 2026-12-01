@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pranalab-poc-apf-levels
+description: The agent-sandbox APF priority levels, applied before the FlowSchemas that name them. Plain YAML, no templating.
+type: application
+version: 0.1.0

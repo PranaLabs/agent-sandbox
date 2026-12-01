@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pranalab-poc-base
+description: Cluster objects the agent-sandbox controller needs before it first starts. Plain YAML, no templating.
+type: application
+version: 0.1.0

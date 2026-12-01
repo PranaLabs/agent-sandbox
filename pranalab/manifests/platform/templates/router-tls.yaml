@@ -1,0 +1,65 @@
+# The router's serving certificate comes from a PoC-only CA. A self-signed
+# Issuer signs the CA once, and a CA Issuer signs the router certificate with
+# it, so clients trust one CA certificate that survives router certificate
+# renewals. Clients read the CA from the pranalab-poc-ca Secret:
+#   kubectl -n agent-sandbox-system get secret pranalab-poc-ca -o jsonpath='{.data.ca\.crt}' | base64 -d
+#
+# The router reads its certificate when it starts. Restart it after
+# cert-manager renews sandbox-router-tls.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: pranalab-selfsigned
+  namespace: agent-sandbox-system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pranalab-poc-ca
+  namespace: agent-sandbox-system
+spec:
+  isCA: true
+  commonName: pranalab-agent-sandbox-poc-ca
+  secretName: pranalab-poc-ca
+  duration: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: pranalab-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: pranalab-poc-ca
+  namespace: agent-sandbox-system
+spec:
+  ca:
+    secretName: pranalab-poc-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: sandbox-router-tls
+  namespace: agent-sandbox-system
+spec:
+  secretName: sandbox-router-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+    - sandbox-router-svc
+    - sandbox-router-svc.agent-sandbox-system
+    - sandbox-router-svc.agent-sandbox-system.svc
+    - sandbox-router-svc.agent-sandbox-system.svc.cluster.local
+    # The internal load balancer has no DNS name. VPC clients connect to its
+    # IP and send this name as the TLS server name.
+    - sandbox-router-ilb.agent-sandbox-system.svc
+  issuerRef:
+    kind: Issuer
+    name: pranalab-poc-ca

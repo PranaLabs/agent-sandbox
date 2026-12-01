@@ -1,0 +1,30 @@
+# PromQL for O6, for Cloud Monitoring's PromQL editor or a Managed Prometheus
+# dashboard. o6-attribution.sh replaces RUN_ID with a run's ID; every pod a
+# test creates is named <run ID>-<suffix>. The cluster's monitoring_config
+# collects these kubelet and cAdvisor series. Which cAdvisor series GKE's
+# managed collection keeps is not verified yet: a query that returns nothing
+# while the run's *-cadvisor.prom file holds the series means GKE drops it.
+
+# CPU cores used, per sandbox.
+sum by (pod) (rate(container_cpu_usage_seconds_total{cluster="agent-sandbox", namespace="sandbox-poc", pod=~"RUN_ID-.*", container="workload"}[1m]))
+
+# Share of CFS periods throttled, per sandbox (O5).
+sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{cluster="agent-sandbox", namespace="sandbox-poc", pod=~"RUN_ID-.*", container="workload"}[5m]))
+  / sum by (pod) (rate(container_cpu_cfs_periods_total{cluster="agent-sandbox", namespace="sandbox-poc", pod=~"RUN_ID-.*", container="workload"}[5m]))
+
+# Memory working set, per sandbox. Compare with the MiB each test told the
+# sandbox to hold.
+max by (pod) (container_memory_working_set_bytes{cluster="agent-sandbox", namespace="sandbox-poc", pod=~"RUN_ID-.*", container="workload"})
+
+# Swap in use, per sandbox (O4).
+max by (pod) (container_memory_swap{cluster="agent-sandbox", namespace="sandbox-poc", pod=~"RUN_ID-.*", container="workload"})
+
+# OOM kills, per sandbox (O1, O3).
+sum by (pod) (increase(container_oom_events_total{cluster="agent-sandbox", namespace="sandbox-poc", pod=~"RUN_ID-.*"}[15m]))
+
+# Kubelet evictions on the cluster's nodes, by eviction signal (O3, O4).
+sum by (node, eviction_signal) (increase(kubelet_evictions{cluster="agent-sandbox"}[15m]))
+
+# Node memory and swap, from the kubelet resource endpoint.
+max by (node) (node_memory_working_set_bytes{cluster="agent-sandbox"})
+max by (node) (node_swap_usage_bytes{cluster="agent-sandbox"})

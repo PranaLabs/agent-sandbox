@@ -1,0 +1,21 @@
+# The controller reads this ConfigMap once at startup, which is why it ships
+# in the base release, before the controller chart. Change it, then restart
+# the controller:
+#   kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
+#
+# allowed-label-domains replaces the default allowlist for label keys in
+# SandboxClaim.spec.additionalPodMetadata.labels, so it repeats the default
+# sandbox.users.io. pranalab.ai admits its subdomains too, such as the
+# overcommit.pranalab.ai/run label the overcommit tests put on their claims.
+#
+# Controller flags are set in values/agent-sandbox.yaml.gotmpl, not here, so
+# each setting has one source.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-sandbox-config
+  namespace: agent-sandbox-system
+data:
+  allowed-label-domains: |
+    sandbox.users.io
+    pranalab.ai
