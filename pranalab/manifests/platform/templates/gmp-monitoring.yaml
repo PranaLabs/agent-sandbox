@@ -92,25 +92,9 @@ spec:
     - port: http
       path: /metrics
       interval: 30s
----
-# Per-sandbox swap from the kubelet's resource endpoint. Under gVisor the swap
-# is charged to the pod, not the container, so container-level swap reads 0
-# and only pod_swap_usage_bytes shows it (phase-1 O4, 2026-12-01). Kept to the
-# sandbox pools and to the swap and working-set series.
-apiVersion: monitoring.googleapis.com/v1
-kind: ClusterNodeMonitoring
-metadata:
-  name: kubelet-resource-swap
-spec:
-  selector:
-    matchExpressions:
-      - key: cloud.google.com/gke-nodepool
-        operator: In
-        values: ["gvisor", "gvisor-swap"]
-  endpoints:
-    - path: /metrics/resource
-      interval: 30s
-      metricRelabeling:
-        - sourceLabels: [__name__]
-          regex: "pod_swap_usage_bytes|pod_memory_working_set_bytes|node_swap_usage_bytes"
-          action: keep
+# Not here: per-sandbox swap. Under gVisor the kubelet reports swap only as
+# pod_swap_usage_bytes on /metrics/resource, and GMP's collector DaemonSet
+# (managed by GKE) does not tolerate the gVisor node taint, so nothing in
+# gmp-system can scrape the sandbox nodes. A ClusterNodeMonitoring for it was
+# tried on 2026-12-01 and collected no series. Read swap from the kubelet, as
+# the overcommit tests do, until a scraper runs on those nodes.
