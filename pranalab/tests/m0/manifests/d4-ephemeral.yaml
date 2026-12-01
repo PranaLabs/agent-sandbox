@@ -1,0 +1,30 @@
+# D4: a Sandbox with a 1 GiB ephemeral-storage limit (and 4 GiB of memory, so
+# a memory-backed write would not hit the memory limit first). The test
+# writes 2 GiB to WHERE: the container's root file system or an emptyDir.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: main
+          image: ${PYTHON_IMAGE}
+          command: ["sleep", "infinity"]
+          resources:
+            requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 512Mi}
+            limits: {memory: 4Gi, ephemeral-storage: 1Gi}
+          volumeMounts: [{name: scratch, mountPath: /scratch}]
+      volumes:
+        - {name: scratch, emptyDir: {}}

@@ -1,0 +1,29 @@
+# A gVisor Sandbox that mounts one subPath of the share. A3 points SUBPATH at a
+# symlink another sandbox created, to check that the kubelet refuses to follow
+# it out of the volume (CVE-2017-1002101).
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: agent
+          image: ${PYTHON_IMAGE}
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          volumeMounts: [{name: share, mountPath: /mnt/x, subPath: "${SUBPATH}"}]
+      volumes:
+        - name: share
+          persistentVolumeClaim: {claimName: m0-filestore}

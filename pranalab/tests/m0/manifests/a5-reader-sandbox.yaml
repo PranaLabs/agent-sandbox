@@ -1,0 +1,30 @@
+# A5: one gVisor reader. It waits for the GO file, reads every file of TREE
+# from the share (inline nfs volume, read-only), writes its start and end
+# times to the share, then idles.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: reader
+          image: ${PYTHON_IMAGE}
+          command: ["sh", "-c", "${READER_SCRIPT}"]
+          env: [{name: TREE, value: "${TREE}"}, {name: RUN, value: "${RUNTAG}"}]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 512Mi}}
+          volumeMounts: [{name: share, mountPath: /mnt/s}]
+      volumes:
+        - name: share
+          nfs: {server: "${FILESTORE_IP}", path: /${FILESTORE_SHARE}}

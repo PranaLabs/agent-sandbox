@@ -1,0 +1,20 @@
+# cleanup.sh: a runc Pod on the system pool that removes m0/ from the share.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: m0-cleanup
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: system}
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+    - name: main
+      image: ${PYTHON_IMAGE}
+      command: ["sh", "-c", "rm -rf /mnt/s/m0 && ls -la /mnt/s"]
+      securityContext: {runAsUser: 0}
+      volumeMounts: [{name: share, mountPath: /mnt/s}]
+  volumes:
+    - name: share
+      nfs: {server: "${FILESTORE_IP}", path: /${FILESTORE_SHARE}}

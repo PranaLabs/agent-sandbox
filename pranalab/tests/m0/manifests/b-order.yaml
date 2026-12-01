@@ -1,0 +1,34 @@
+# B2: a native sidecar whose startupProbe passes only after DELAY seconds
+# (never, if DELAY is "never"). The main container must not start before it.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      initContainers:
+        - name: slowdb
+          image: ${PYTHON_IMAGE}
+          restartPolicy: Always
+          command: ["sh", "-c", "[ '${DELAY}' = never ] || (sleep ${DELAY} && touch /tmp/healthy); exec sleep infinity"]
+          startupProbe:
+            exec: {command: ["test", "-f", "/tmp/healthy"]}
+            periodSeconds: 1
+            failureThreshold: ${FAILURES}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+      containers:
+        - name: agent
+          image: ${PYTHON_IMAGE}
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}

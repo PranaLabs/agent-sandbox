@@ -1,0 +1,24 @@
+# A runc Pod that mounts the whole share, as a Harbor worker would read the
+# sandboxes' output. POOL=system for the worker stand-in; a sandbox pool (with
+# the gVisor taint tolerated) for the runc side of the throughput comparisons.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: ${POOL}}
+  tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: main
+      image: ${PYTHON_IMAGE}
+      command: ["sleep", "infinity"]
+      securityContext: {runAsUser: 0}
+      resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "2", memory: 3Gi}}
+      volumeMounts: [{name: share, mountPath: /mnt/csi}]
+  volumes:
+    - name: share
+      persistentVolumeClaim: {claimName: m0-filestore}

@@ -1,0 +1,31 @@
+# A runc client Pod on the system pool: curl and grpcurl reach the router's
+# TLS port with this Pod's own ServiceAccount token, which the router checks
+# with TokenReview. It stands in for the future gateway.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: m0-client
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: system}
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: curl
+      image: ${CURL_IMAGE}
+      command: ["sleep", "infinity"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 1536Mi}}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+      volumeMounts: [{name: ca, mountPath: /ca}, {name: tmp, mountPath: /tmp}]
+    - name: grpcurl
+      image: ${GRPCURL_IMAGE}
+      command: ["sleep", "infinity"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+      volumeMounts: [{name: ca, mountPath: /ca}]
+  volumes:
+    - name: ca
+      configMap: {name: m0-router-ca}
+    - name: tmp
+      emptyDir: {sizeLimit: 6Gi}

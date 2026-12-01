@@ -1,0 +1,71 @@
+# C1: three label-selected egress modes for directly created Sandboxes. A Pod
+# with m0.pranalab.ai/net-mode=<mode> gets that mode's policy; every mode
+# keeps ingress from the router (sandboxd on 8080/9090) open.
+#   none       no egress at all, DNS included
+#   public     the internet only: DNS through kube-dns / NodeLocal DNSCache,
+#              then any address except RFC 1918, CGNAT, link-local (the
+#              metadata server), and the control plane's public endpoint
+#   allowlist  DNS plus the CIDRs and ports listed below
+# The router's Pods select themselves with app.kubernetes.io/name=sandbox-router.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: m0-net-ingress-router
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podSelector:
+    matchExpressions: [{key: m0.pranalab.ai/net-mode, operator: Exists}]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agent-sandbox-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-router}}
+      ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: m0-net-none
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podSelector: {matchLabels: {m0.pranalab.ai/net-mode: none}}
+  policyTypes: [Egress]
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: m0-net-public
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podSelector: {matchLabels: {m0.pranalab.ai/net-mode: public}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchExpressions: [{key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}]}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, ${API_PUBLIC_IP}/32]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: m0-net-allowlist
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podSelector: {matchLabels: {m0.pranalab.ai/net-mode: allowlist}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchExpressions: [{key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}]}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{ipBlock: {cidr: ${ALLOW_CIDR}}}]
+      ports: [{port: 443, protocol: TCP}]

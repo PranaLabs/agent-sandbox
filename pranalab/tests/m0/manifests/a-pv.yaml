@@ -1,0 +1,30 @@
+# A static Filestore CSI PersistentVolume for the existing PoC share, and a
+# claim bound to it by name. Deleting them leaves the share and its files.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: m0-filestore
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  capacity: {storage: 1Ti}
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: sandbox-poc, name: m0-filestore}
+  mountOptions: [hard, nfsvers=3]
+  csi:
+    driver: filestore.csi.storage.gke.io
+    volumeHandle: modeInstance/${FILESTORE_ZONE}/${FILESTORE_INSTANCE}/${FILESTORE_SHARE}
+    volumeAttributes: {ip: "${FILESTORE_IP}", volume: ${FILESTORE_SHARE}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: m0-filestore
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: m0-filestore
+  resources: {requests: {storage: 1Ti}}

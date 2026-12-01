@@ -1,0 +1,25 @@
+# D3: a Sandbox running a large public image (pytorch, ~3.3 GB compressed),
+# without Image Streaming. NODE_SELECTOR picks the pool, or one node for the
+# warm repeat.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {${NODE_SELECTOR}}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: main
+          image: ${IMAGE}
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 2Gi}}

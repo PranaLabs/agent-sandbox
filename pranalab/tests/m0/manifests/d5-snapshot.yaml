@@ -1,0 +1,59 @@
+# D5: GKE Pod Snapshots for one gVisor Sandbox. The storage config uses the
+# GKE service agent (federatedP4SA), which already has objectUser on the
+# PoC's snapshot bucket, so no Workload Identity grant is needed. The policy
+# selects only this test's Pods and takes snapshots on a manual trigger.
+apiVersion: podsnapshot.gke.io/v1
+kind: PodSnapshotStorageConfig
+metadata:
+  name: m0-snapshots
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  snapshotStorageConfig:
+    gcs:
+      bucket: pranalab-dev-agent-sandbox-podsnapshots
+      path: m0
+      tokenSource: federatedP4SA
+---
+apiVersion: podsnapshot.gke.io/v1
+kind: PodSnapshotPolicy
+metadata:
+  name: m0-snapshots
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  storageConfigName: m0-snapshots
+  selector:
+    matchLabels: {m0.pranalab.ai/test: ${TEST}}
+  snapshotScope: whole-pod
+  triggerConfig: {type: manual, postCheckpoint: resume}
+  snapshotGroupingRules:
+    groupByLabelValue:
+      labels: [agents.x-k8s.io/sandbox-name-hash]
+      groupRetentionPolicy: {maxSnapshotCountPerGroup: 2}
+---
+# A counter that lives only in memory and prints to its log: a restore keeps
+# counting from where it was, a cold start begins at 0 with a new boot time.
+# The test reads it from the log, not by exec, so no exec session is open
+# during the checkpoint.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: main
+          image: ${PYTHON_IMAGE}
+          command: ["python3", "-u", "-c", "import time\nboot = time.time()\ni = 0\nwhile True:\n    print(f'{i} boot={boot:.0f}')\n    i += 1\n    time.sleep(1)\n"]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}

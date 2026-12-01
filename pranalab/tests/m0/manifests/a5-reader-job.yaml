@@ -1,0 +1,31 @@
+# A5: the same readers as runc Pods (no RuntimeClass) on the gvisor pool's
+# nodes, for the comparison.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  completions: ${N}
+  parallelism: ${N}
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: reader
+          image: ${PYTHON_IMAGE}
+          command: ["sh", "-c", "${READER_SCRIPT}"]
+          env: [{name: TREE, value: "${TREE}"}, {name: RUN, value: "${RUNTAG}"}, {name: EXIT_AFTER, value: "1"}]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: "1", memory: 512Mi}}
+          volumeMounts: [{name: share, mountPath: /mnt/s}]
+      volumes:
+        - name: share
+          nfs: {server: "${FILESTORE_IP}", path: /${FILESTORE_SHARE}}

@@ -1,0 +1,83 @@
+# B1, B2, B5-B8: a hand translation of a small Compose project into one
+# gVisor Sandbox.
+#   db     postgres, a native sidecar (initContainer with restartPolicy
+#          Always) whose startupProbe (pg_isready) stands in for a Compose
+#          healthcheck, so later containers wait for it (depends_on healthy).
+#   web    nginx, a native sidecar started after db, with sandboxd injected
+#          on ports 29081/29091 next to nginx, to test exec into a service.
+#   agent  the main container: sandboxd (topology B) in the python image.
+#   cache  redis as a regular container, to test stopping one service while
+#          the others keep running.
+# hostAliases maps the service names to 127.0.0.1, as Compose DNS would.
+# /dev/shm is a shared memory emptyDir; /shared is a shared workspace.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: ${RESTART}
+      terminationGracePeriodSeconds: 2
+      hostAliases:
+        - ip: 127.0.0.1
+          hostnames: [${ALIASES}]
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+        - name: db
+          image: ${POSTGRES_IMAGE}
+          restartPolicy: Always
+          env:
+            - {name: POSTGRES_PASSWORD, value: m0}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pg}
+          startupProbe:
+            exec: {command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]}
+            periodSeconds: 1
+            failureThreshold: 120
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+          volumeMounts:
+            - {name: shm, mountPath: /dev/shm}
+            - {name: shared, mountPath: /shared}
+            - {name: pgdata, mountPath: /var/lib/postgresql/data}
+        - name: web
+          image: ${NGINX_IMAGE}
+          restartPolicy: Always
+          command: ["/bin/sh", "-c", "/sandboxd-bin/sandboxd --root-dir=/ --rest-port=29081 --grpc-port=29091 & exec nginx -g 'daemon off;'"]
+          startupProbe:
+            httpGet: {path: /, port: 80}
+            periodSeconds: 1
+            failureThreshold: 60
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+            - {name: shared, mountPath: /shared}
+      containers:
+        - name: agent
+          image: ${PYTHON_IMAGE}
+          command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090"]
+          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 1Gi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: shared, mountPath: /shared}
+        - name: cache
+          image: ${REDIS_IMAGE}
+          readinessProbe: {exec: {command: ["redis-cli", "ping"]}, periodSeconds: 2}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+      volumes:
+        - {name: sandboxd-bin, emptyDir: {}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 256Mi}}
+        - {name: shared, emptyDir: {}}
+        - {name: pgdata, emptyDir: {}}

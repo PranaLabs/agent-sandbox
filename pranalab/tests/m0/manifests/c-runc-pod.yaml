@@ -1,0 +1,18 @@
+# C2: a runc Pod (no RuntimeClass) on the gvisor pool, to compare how fast a
+# relabel takes effect without gVisor.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+  tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: agent
+      image: ${PYTHON_IMAGE}
+      command: ["sleep", "infinity"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}

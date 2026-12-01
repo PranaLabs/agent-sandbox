@@ -1,0 +1,44 @@
+# D1: user switching under gVisor. Three root containers in one Sandbox:
+#   sbd  sandboxd's own image (topology A) serving 8080/9090
+#   py   the Debian python image
+#   ub   Ubuntu 24.04
+# and one container that runs as uid 1000 from the start (nonroot).
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: sbd
+          image: ${SANDBOXD_IMAGE}
+          args: ["--root-dir=/", "--rest-port=8080", "--grpc-port=9090"]
+          securityContext: {runAsUser: 0}
+          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+        - name: py
+          image: ${PYTHON_IMAGE}
+          command: ["sleep", "infinity"]
+          securityContext: {runAsUser: 0}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+        - name: ub
+          image: ${UBUNTU_IMAGE}
+          command: ["sleep", "infinity"]
+          securityContext: {runAsUser: 0}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+        - name: nonroot
+          image: ${STRESS_IMAGE}
+          command: ["sleep", "infinity"]
+          securityContext: {runAsUser: 1000, runAsGroup: 1000}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}

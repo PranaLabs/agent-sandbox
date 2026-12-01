@@ -1,0 +1,51 @@
+# A gVisor Sandbox (topology B: sandboxd injected into the Debian python
+# image) that mounts the PoC share four ways:
+#   /mnt/csi     the whole share through the CSI PV, read-write
+#   /mnt/sub     subPath m0/${SUBDIR}/rw through the CSI PV, read-write
+#   /mnt/ro      subPath m0/${SUBDIR}/ro through the CSI PV, read-only
+#   /mnt/inline  the share as an inline nfs volume, read-write
+# RUN_AS sets the container's uid and gid: 0 like most Harbor task images, or
+# 1000 like Harbor's non-root agent. A root container also writes as uid 1000
+# through setpriv (test D1 checks that this works).
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: ${POOL}}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+      containers:
+        - name: agent
+          image: ${PYTHON_IMAGE}
+          command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090"]
+          securityContext: {runAsUser: ${RUN_AS}, runAsGroup: ${RUN_AS}}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "2", memory: 3Gi}}
+          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+            - {name: share, mountPath: /mnt/csi}
+            - {name: share, mountPath: /mnt/sub, subPath: m0/${SUBDIR}/rw}
+            - {name: share, mountPath: /mnt/ro, subPath: m0/${SUBDIR}/ro, readOnly: true}
+            - {name: inline, mountPath: /mnt/inline}
+      volumes:
+        - name: sandboxd-bin
+          emptyDir: {}
+        - name: share
+          persistentVolumeClaim: {claimName: m0-filestore}
+        - name: inline
+          nfs: {server: "${FILESTORE_IP}", path: /${FILESTORE_SHARE}}

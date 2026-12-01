@@ -152,6 +152,13 @@ They use the `gvisor-tiny` SandboxTemplate from `manifests/platform`.
 `values/sandbox-router.yaml.gotmpl` reads the router's replica count from
 `ROUTER_REPLICAS` (default 2) so a test can change it through helmfile.
 
+## M0 boundary tests
+
+[`tests/m0/`](tests/m0/) holds hand-written manifests and scripts that probe
+what the deployed stack supports before gateway work: NFS under gVisor,
+multi-container Sandboxes, per-sandbox NetworkPolicies, and other limits.
+[`tests/m0/REPORT.md`](tests/m0/REPORT.md) (in Chinese) has the results.
+
 ## Teardown
 
 Reverse order, while the cluster still exists:

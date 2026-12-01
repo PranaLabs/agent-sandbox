@@ -1,0 +1,32 @@
+# B4: three containers with different memory limits in one gVisor Pod (one
+# Sentry). Each only sleeps; the test allocates with stress-ng through exec.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: ${RESTART}
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: agent
+          image: ${STRESS_IMAGE}
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+        - name: svc-a
+          image: ${STRESS_IMAGE}
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}}
+        - name: svc-b
+          image: ${STRESS_IMAGE}
+          command: ["sleep", "infinity"]
+          resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}

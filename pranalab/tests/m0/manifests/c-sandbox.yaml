@@ -1,0 +1,34 @@
+# C: a gVisor Sandbox for the egress tests (sandboxd in the python image).
+# MODE_IN_TEMPLATE puts the net-mode label in podTemplate.metadata.labels;
+# the controller then owns that label on the Pod.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${NAME}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: ${TEST}${TEMPLATE_LABELS}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+      containers:
+        - name: agent
+          image: ${PYTHON_IMAGE}
+          command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090"]
+          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 1Gi}}
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}]
+      volumes:
+        - {name: sandboxd-bin, emptyDir: {}}
