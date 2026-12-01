@@ -1,0 +1,3 @@
+# The FlowSchemas render only with the APF overlay on; helmfile.yaml.gotmpl
+# sets this from its apfOverlay value.
+apfOverlay: false

@@ -22,10 +22,28 @@ This directory owns what runs inside the cluster.
 | --- | --- | --- |
 | `cert-manager` | `cert-manager` | cert-manager v1.21.3 with its CRDs, images pinned by digest. It issues the router's certificate. |
 | `pranalab-apf-levels` | `agent-sandbox-system` | [`manifests/apf-levels`](manifests/apf-levels): the two APF priority levels from `examples/apf-insulation`, at 20 and 10 shares instead of upstream's 40 and 25. GKE's `flowcontrol-guardrails` webhook allows custom levels only 30 shares in total here, and it rejects a FlowSchema whose level does not exist yet, so the levels go first in their own release. |
-| `pranalab-base` | `agent-sandbox-system` | [`manifests/base`](manifests/base): the `sandbox-poc` namespace, the `agent-sandbox-config` ConfigMap and the APF FlowSchemas from `examples/apf-insulation`. |
+| `pranalab-base` | `agent-sandbox-system` | [`manifests/base`](manifests/base): the `sandbox-poc` namespace, the `agent-sandbox-config` ConfigMap and, with `apfOverlay: true`, the APF FlowSchemas from `examples/apf-insulation`. |
 | `agent-sandbox` | `agent-sandbox-system` | The controller chart (`helm/`) with its CRDs, extensions on, the sustained high-throughput profile from `docs/performance-tuning.md`, tracing off, on the `system` pool. |
 | `pranalab-platform` | `agent-sandbox-system` | [`manifests/platform`](manifests/platform): the router's CA and certificate, Managed Prometheus `PodMonitoring` and `Rules`, the router's internal load balancer, and the `gvisor-burstable`, `gvisor-swap-burstable` and `gvisor-tiny` SandboxTemplates with empty warm pools in `sandbox-poc`. |
 | `sandbox-router` | `agent-sandbox-system` | The router chart (`sandbox-router/helm/`): 2 replicas, `tokenreview` authorization that rejects tokenless requests, TLS, PodDisruptionBudget and NetworkPolicy, on the `system` pool. |
+
+The APF overlay (`pranalab-apf-levels` and the FlowSchemas in `pranalab-base`)
+is **off** by default. On this cluster's control plane (about 60 APF seats) it
+gave the controller only 5 and 3 seats and made claims slower; see
+[tests/scale/REPORT.md](tests/scale/REPORT.md). Turn it on with
+`helmfile sync --state-values-set apfOverlay=true`.
+
+Turning it off again needs the FlowSchemas gone before the priority levels:
+GKE's `flowcontrol-guardrails` webhook refuses even to delete a FlowSchema
+whose level is missing, and helmfile uninstalls `pranalab-apf-levels` first.
+Recreate the levels by hand, sync, then delete them:
+
+```sh
+helm template x manifests/apf-levels > /tmp/apf-levels.yaml
+kubectl --context gke_pranalab-dev-agent-sandbox_asia-southeast1-b_agent-sandbox apply -f /tmp/apf-levels.yaml
+helmfile sync
+kubectl --context gke_pranalab-dev-agent-sandbox_asia-southeast1-b_agent-sandbox delete -f /tmp/apf-levels.yaml
+```
 
 `manifests/` holds two small local charts instead of loose YAML, because
 helmfile then orders them with `needs` like the other releases, and because

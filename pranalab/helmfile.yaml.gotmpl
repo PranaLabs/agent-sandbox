@@ -46,15 +46,23 @@ releases:
   # come before the controller, which reads the ConfigMap only at startup.
   # APF priority levels first: GKE rejects a FlowSchema that names a level that
   # does not exist yet, and Helm stops a batch at the first rejection.
+  #
+  # Off on the PoC cluster. Its GKE control plane has about 60 APF seats, so the
+  # overlay's levels got 5 and 3 seats: the phase-2 tests on 2026-12-01 saw 429s
+  # at 300+ sandboxes and warm-claim p99 rise from 2.9 s to 6.5 s
+  # (tests/scale/REPORT.md). Set apfOverlay: true in a larger control plane.
   - name: pranalab-apf-levels
     namespace: agent-sandbox-system
     createNamespace: true
     chart: ./manifests/apf-levels
+    installed: {{ .Values | get "apfOverlay" false }}
 
   - name: pranalab-base
     namespace: agent-sandbox-system
     createNamespace: true
     chart: ./manifests/base
+    values:
+      - apfOverlay: {{ .Values | get "apfOverlay" false }}
     needs:
       - agent-sandbox-system/pranalab-apf-levels
 

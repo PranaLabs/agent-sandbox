@@ -1,3 +1,4 @@
+{{- if .Values.apfOverlay }}
 # Copied unchanged from upstream examples/apf-insulation/apf-insulation.yaml
 # at v1.0.12 (identical on main at 60c2c9dc). The FlowSchemas name the
 # controller's ServiceAccount, agent-sandbox-controller in agent-sandbox-system,
@@ -170,3 +171,4 @@ spec:
       nonResourceRules:
         - nonResourceURLs: ["*"]
           verbs: ["*"]
+{{- end }}
