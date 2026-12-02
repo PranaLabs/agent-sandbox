@@ -26,6 +26,13 @@ This directory owns what runs inside the cluster.
 | `agent-sandbox` | `agent-sandbox-system` | The controller chart (`helm/`) with its CRDs, extensions on, the sustained high-throughput profile from `docs/performance-tuning.md`, tracing off, on the `system` pool. |
 | `pranalab-platform` | `agent-sandbox-system` | [`manifests/platform`](manifests/platform): the router's CA and certificate, Managed Prometheus `PodMonitoring` and `Rules`, the router's internal load balancer, and the `gvisor-burstable`, `gvisor-swap-burstable` and `gvisor-tiny` SandboxTemplates with empty warm pools in `sandbox-poc`. |
 | `sandbox-router` | `agent-sandbox-system` | The router chart (`sandbox-router/helm/`): 2 replicas, `tokenreview` authorization that rejects tokenless requests, TLS, PodDisruptionBudget and NetworkPolicy, on the `system` pool. |
+| `pranalab-gateway-platform` | `sandbox-gateway-system` | [`manifests/gateway-platform`](manifests/gateway-platform): the sandbox gateway's namespaces `sandbox-gw` and `sandbox-router-scoped`, the baseline NetworkPolicies of `sandbox-gw`, the gateway's RBAC, Redis, and the scoped router's verification keys. See [gateway-platform.md](gateway-platform.md). |
+| `sandbox-router-scoped` | `sandbox-router-scoped` | A second router from the same chart and image: `scoped-token` v2 authorization for the gateway's sandboxes in `sandbox-gw`. |
+
+The last two releases carry the label `group=gateway-platform` and depend on
+no other release. Sync them alone with `helmfile -l group=gateway-platform
+sync`, after `gateway-keys.sh` has made the keys
+([gateway-platform.md](gateway-platform.md)).
 
 The APF overlay (`pranalab-apf-levels` and the FlowSchemas in `pranalab-base`)
 is **off** by default. On this cluster's control plane (about 60 APF seats) it
@@ -76,8 +83,9 @@ Deployment instead, which makes helmfile need `kustomize`.
 
 `images.sh` copies the controller and router images from `registry.k8s.io`
 with their digests unchanged, builds `sandboxd` for linux/amd64 from the
-v1.0.12 tag, and builds the overcommit tests' workload image from
-[`images/stress/Dockerfile`](images/stress/Dockerfile). It pushes them to
+v1.0.12 tag, builds the overcommit tests' workload image from
+[`images/stress/Dockerfile`](images/stress/Dockerfile), and copies the
+gateway's Redis image from `mirror.gcr.io` by digest. It pushes them to
 `pranalab-infra/services` and writes every digest to `images.lock.yaml`:
 
 ```sh
@@ -89,8 +97,8 @@ the `images.lock.yaml` it writes. Upstream also serves
 `registry.k8s.io/agent-sandbox/sandboxd:v1.0.12`, so `--copy-sandboxd` copies
 that image instead of building one.
 
-The four image paths it creates are `agent-sandbox-controller`,
-`sandbox-router-go`, `sandboxd` and `agent-sandbox-stress`.
+The five image paths it creates are `agent-sandbox-controller`,
+`sandbox-router-go`, `sandboxd`, `agent-sandbox-stress` and `redis`.
 
 ## Apply
 
@@ -172,7 +180,8 @@ gVisor boundaries are. [`tests/resilience/REPORT.md`](tests/resilience/REPORT.md
 Reverse order, while the cluster still exists:
 
 1. Delete the test sandboxes:
-   `kubectl -n sandbox-poc delete sandboxclaims,sandboxes --all`.
+   `kubectl -n sandbox-poc delete sandboxclaims,sandboxes --all`, and the
+   gateway's: `kubectl -n sandbox-gw delete sandboxes --all`.
 2. `helmfile destroy`. It uninstalls the releases in reverse dependency
    order: `sandbox-router`, `pranalab-platform`, `agent-sandbox`, then
    `pranalab-base`, `cert-manager` and `pranalab-apf-levels`.
@@ -182,7 +191,7 @@ Reverse order, while the cluster still exists:
    then the `agent-sandbox-system` and `cert-manager` namespaces, which
    helmfile created outside the releases.
 4. Continue with the infra teardown in `envs/dev/agent-sandbox-gke/README.md`,
-   which includes deleting the four image paths above from
+   which includes deleting the five image paths above from
    `pranalab-infra/services` by hand.
 
 To pause spending without a teardown, delete the sandboxes; the sandbox pools

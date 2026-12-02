@@ -1,0 +1,14 @@
+# The public half of the gateway's scoped-token v2 signing keys, which
+# sandbox-router-scoped verifies with. The name carries the key set's version:
+# the router reads the file only at startup, so a new name in its Pod
+# template is what rolls it onto a new set (gateway-platform.md, key rotation).
+{{- $set := required "scopedTokenKeys is required (values/scoped-token-keys.yaml)" .Values.scopedTokenKeys }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sandbox-router-scoped-token-keys-{{ required "scopedTokenKeys.version is required" $set.version }}
+  namespace: {{ .Values.scopedRouterNamespace }}
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+immutable: true
+data:
+  verification-keys.json: {{ dict "keys" (required "scopedTokenKeys.keys is required" $set.keys) | toJson | quote }}

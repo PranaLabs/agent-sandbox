@@ -1,0 +1,9 @@
+# The verification key set of sandbox-router-scoped: the public halves of the
+# keys in Secret sandbox-gateway-scoped-token-signing (sandbox-gateway-system),
+# which gateway-keys.sh signing-key prints. Bump version on every change; it
+# names the ConfigMap, and the new name rolls the router (gateway-platform.md).
+scopedTokenKeys:
+  version: v1
+  keys:
+    - kid: 2026-12a
+      publicKey: v0YCp87P2hGzOss-zRHir_RYRegyXWftRryRs2CBFR0

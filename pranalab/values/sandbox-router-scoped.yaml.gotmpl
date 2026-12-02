@@ -1,0 +1,64 @@
+# A second router for the sandbox gateway (gateway-platform.md): the upstream
+# chart at v1.0.12 with --authz-mode=scoped-token and only v2 verification
+# keys, so it accepts nothing but Ed25519 tokens the gateway signs. The chart
+# fixes its resource names (sandbox-router, sandbox-router-svc), so this
+# instance lives in its own namespace, which the gateway-platform release
+# creates. The tokenreview router in agent-sandbox-system stays as it is.
+
+namespace:
+  name: sandbox-router-scoped
+
+image:
+  repository: {{ .Values.images.router.repository }}
+  tag: {{ .Values.images.router.tag }}
+
+replicaCount: 2
+
+router:
+  # v2 needs the Pod-IP cache: the router resolves the Sandbox UID through it.
+  cacheEnabled: true
+  # A Role in sandbox-gw instead of a second cluster-wide ClusterRole.
+  cacheNamespace: sandbox-gw
+  extraArgs:
+    - --authz-scoped-token-verification-keys-file=/var/run/secrets/sandbox-router/scoped-token/verification-keys.json
+
+authz:
+  mode: scoped-token
+
+# Plain HTTP on 8080 inside the cluster. The PoC CA's Issuer is namespaced to
+# agent-sandbox-system, so it cannot sign a certificate here.
+tls:
+  enabled: false
+
+extraVolumes:
+  - name: scoped-token-verification-keys
+    configMap:
+      # A new name for each key-set version rolls the Deployment.
+      name: sandbox-router-scoped-token-keys-{{ .Values.scopedTokenKeys.version }}
+      items:
+        - key: verification-keys.json
+          path: verification-keys.json
+extraVolumeMounts:
+  - name: scoped-token-verification-keys
+    mountPath: /var/run/secrets/sandbox-router/scoped-token
+    readOnly: true
+
+nodeSelector:
+  cloud.google.com/gke-nodepool: system
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Only the gateway's namespace sends requests.
+  proxyIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: sandbox-gateway-system
+  metricsIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gke-gmp-system
+  apiServerCIDRs: []

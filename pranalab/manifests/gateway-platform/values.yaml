@@ -1,0 +1,40 @@
+# helmfile.yaml replaces images with the entries of images.lock.yaml and
+# scopedTokenKeys with values/scoped-token-keys.yaml.
+images: {}
+scopedTokenKeys: {}
+
+# Gateway-managed sandboxes.
+sandboxNamespace: sandbox-gw
+# The second router, which verifies scoped-token v2 (release sandbox-router-scoped).
+scopedRouterNamespace: sandbox-router-scoped
+# The release namespace holds the gateway, Redis and the key Secrets.
+
+# Let the tokenreview router in agent-sandbox-system reach sandboxd in
+# sandbox-gw. Any ServiceAccount token passes that router (resilience report
+# 5.3), so while this is true the sandboxd token is the only per-sandbox check
+# on that path. Set it to false once nothing uses the old router for sandbox-gw.
+allowTokenreviewRouter: true
+
+# Destinations the public egress mode never reaches, besides 0.0.0.0/0's
+# private ranges: the control plane's public endpoint (35.240.244.237, from
+# gcloud container clusters describe on 2026-12-02). Pods 10.84.0.0/14,
+# Services 10.88.0.0/20, nodes and the private endpoint 10.80.0.0/20 are all
+# inside 10.0.0.0/8, and the metadata server inside 169.254.0.0/16.
+publicEgressExcept:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 100.64.0.0/10
+  - 169.254.0.0/16
+  - 35.240.244.237/32
+
+redis:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # Below the memory limit, so Redis refuses writes instead of being OOM killed.
+  maxmemory: 384mb

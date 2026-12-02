@@ -1,0 +1,102 @@
+# The baseline NetworkPolicies of the gateway's sandbox namespace (gateway
+# design 5.3). The controller gives a directly created Sandbox no
+# NetworkPolicy (design C2), so without these a sandbox reaches the API
+# server, the kubelets, other Pods and the metadata server, and with it a
+# Workload Identity token (resilience report 5.1).
+#
+# NetworkPolicies only allow, so what none of them allows stays closed: the
+# metadata server, node addresses, the API server, kube-dns beyond port 53,
+# and any port of the routers and the controller.
+#
+# Egress modes, by Pod label gw.pranalab.ai/net:
+#   none       DNS only (the baseline)
+#   public     DNS, and the internet without private, link-local and cluster
+#              ranges
+#   allowlist  DNS only here; the gateway adds a policy per sandbox with its
+#              CIDRs and ports, owned by the Sandbox
+# A Pod without the label, or with another value, gets the baseline, like none.
+#
+# Traffic between the sandboxes of one project needs a policy per project,
+# which the gateway creates (gateway-platform.md): a NetworkPolicy cannot
+# select "Pods with the same label value as this Pod".
+{{- $ns := .Values.sandboxNamespace }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gw-default-deny
+  namespace: {{ $ns }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# DNS through kube-dns and NodeLocal DNSCache. Pods resolve through the
+# kube-dns Service, which NodeLocal DNSCache answers on the node; the
+# 169.254.20.10 rule covers clients that use its link-local address directly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gw-allow-dns
+  namespace: {{ $ns }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector:
+            matchExpressions: [{key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}]
+        - ipBlock: {cidr: 169.254.20.10/32}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+---
+# sandboxd's REST (8080) and gRPC (9090) ports, from the routers and from the
+# gateway's namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gw-allow-sandboxd-ingress
+  namespace: {{ $ns }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.scopedRouterNamespace }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-router}}
+        {{- if .Values.allowTokenreviewRouter }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agent-sandbox-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-router}}
+        {{- end }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+      ports:
+        - {port: 8080, protocol: TCP}
+        - {port: 9090, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gw-net-public
+  namespace: {{ $ns }}
+spec:
+  podSelector: {matchLabels: {gw.pranalab.ai/net: public}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml .Values.publicEgressExcept | nindent 14 }}
+{{- range list "none" "allowlist" }}
+---
+# Adds nothing to the baseline. It exists so that every mode has a named
+# policy that selects its Pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gw-net-{{ . }}
+  namespace: {{ $ns }}
+spec:
+  podSelector: {matchLabels: {gw.pranalab.ai/net: {{ . }}}}
+  policyTypes: [Egress]
+{{- end }}

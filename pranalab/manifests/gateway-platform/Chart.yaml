@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pranalab-poc-gateway-platform
+description: What the sandbox gateway needs on the PoC cluster - its namespaces, the baseline NetworkPolicies of sandbox-gw, RBAC, Redis and the scoped-token router's verification keys.
+type: application
+version: 0.1.0

@@ -1,0 +1,16 @@
+# helmfile creates sandbox-gateway-system itself, as this chart's release
+# namespace. Deleting this release deletes these two namespaces and everything
+# in them.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.sandboxNamespace }}
+  labels:
+    app.kubernetes.io/part-of: sandbox-gateway
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.scopedRouterNamespace }}
+  labels:
+    app.kubernetes.io/part-of: sandbox-gateway

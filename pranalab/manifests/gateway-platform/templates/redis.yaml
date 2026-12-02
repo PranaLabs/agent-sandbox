@@ -1,0 +1,91 @@
+# The gateway's Redis for the PoC: one replica, nothing on disk, so a restart
+# loses its contents. The gateway must rebuild what it caches from the
+# Sandboxes' annotations (ADR 0005 keeps no token in Redis).
+{{- $img := .Values.images.redis }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-gateway-redis
+  namespace: {{ .Release.Namespace }}
+  labels: {app.kubernetes.io/name: sandbox-gateway-redis, app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: sandbox-gateway-redis}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: sandbox-gateway-redis, app.kubernetes.io/part-of: sandbox-gateway}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {cloud.google.com/gke-nodepool: system}
+      securityContext:
+        runAsNonRoot: true
+        # The redis user of the alpine image.
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: {{ $img.repository }}:{{ $img.tag }}@{{ $img.digest }}
+          command: [redis-server]
+          args:
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            - --maxmemory
+            - {{ .Values.redis.maxmemory | quote }}
+            # Refuse writes when full instead of evicting the gateway's state.
+            - --maxmemory-policy
+            - noeviction
+            - --protected-mode
+            - "no"
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            exec: {command: [redis-cli, ping]}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: redis}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.redis.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-gateway-redis
+  namespace: {{ .Release.Namespace }}
+  labels: {app.kubernetes.io/name: sandbox-gateway-redis, app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  selector: {app.kubernetes.io/name: sandbox-gateway-redis}
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
+---
+# Redis has no password; only the gateway's Pods reach it. Pods that select
+# themselves with app.kubernetes.io/name=sandbox-gateway are the gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-gateway-redis
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: sandbox-gateway-redis}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-gateway}}
+      ports: [{port: 6379, protocol: TCP}]

@@ -20,3 +20,7 @@ images:
     repository: asia-southeast1-docker.pkg.dev/pranalab-infra/services/agent-sandbox-stress
     tag: v1
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  redis:
+    repository: asia-southeast1-docker.pkg.dev/pranalab-infra/services/redis
+    tag: 7.4.12-alpine
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
