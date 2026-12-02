@@ -55,6 +55,30 @@ reservedCIDRs:
   - 240.0.0.0/4
   - 35.240.244.237/32
 
+# Sandboxes mount NFS only below this directory of the PoC Filestore share,
+# Harbor's layout <root>/<job>/<trial>/<agent|verifier|logs>. Admission does
+# not constrain readOnly: the gateway applies each mount's read-only or
+# read-write mode and keeps a trial to its own directories.
+nfsRoot: /sandbox/harbor
+
+# Every Pod in sandbox-gw runs at this priority and never preempts another
+# Pod: the gVisor nodes are shared with other namespaces' workloads.
+sandboxPriorityClass:
+  name: gw-sandbox
+  value: 0
+
+# Upper bounds for sandbox-gw on the shared PoC sandbox pools (10
+# c4-standard-8 nodes at most). The LimitRange fills in requests and the
+# memory limit for containers that leave them out.
+quota:
+  pods: "1000"
+  requests.cpu: "60"
+  requests.memory: 200Gi
+  limits.memory: 400Gi
+containerDefaults:
+  defaultRequest: {cpu: 100m, memory: 128Mi}
+  default: {memory: 1Gi}
+
 # sandboxd's ports. Only the routers and the gateway reach them; a policy the
 # gateway writes may not open them to other sandboxes.
 sandboxdPorts: [8080, 9090]

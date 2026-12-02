@@ -31,7 +31,8 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.scopedRouterNamespace }}}}
           podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-router}}
       ports: [{port: 8443, protocol: TCP}]
-    # sandboxd directly, without the router (sandbox-gateway ADR 0006).
+    # sandboxd directly, without the router. T5 lets the gateway's namespace
+    # reach sandboxd; this hop has no TLS yet (gateway-platform.md).
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.sandboxNamespace }}}}
       ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]

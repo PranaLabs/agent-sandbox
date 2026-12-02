@@ -177,17 +177,23 @@ gVisor boundaries are. [`tests/resilience/REPORT.md`](tests/resilience/REPORT.md
 
 ## Teardown
 
-Reverse order, while the cluster still exists:
+Reverse order, while the cluster still exists. Every command names the PoC
+context; stop first if the current context is another cluster:
+
+```sh
+CTX=gke_pranalab-dev-agent-sandbox_asia-southeast1-b_agent-sandbox
+[ "$(kubectl config current-context)" = "$CTX" ] || { echo "not the PoC context" >&2; exit 1; }
+```
 
 1. Delete the test sandboxes:
-   `kubectl -n sandbox-poc delete sandboxclaims,sandboxes --all`, and the
-   gateway's: `kubectl -n sandbox-gw delete sandboxes --all`.
+   `kubectl --context "$CTX" -n sandbox-poc delete sandboxclaims,sandboxes --all`, and the
+   gateway's: `kubectl --context "$CTX" -n sandbox-gw delete sandboxes --all`.
 2. `helmfile destroy`. It uninstalls the releases in reverse dependency
    order: `sandbox-router`, `pranalab-platform`, `agent-sandbox`, then
    `pranalab-base`, `cert-manager` and `pranalab-apf-levels`.
 3. Helm keeps CRDs. Delete the agent-sandbox CRDs
-   (`kubectl delete crd sandboxes.agents.x-k8s.io sandboxclaims.extensions.agents.x-k8s.io sandboxtemplates.extensions.agents.x-k8s.io sandboxwarmpools.extensions.agents.x-k8s.io`)
-   and the cert-manager CRDs (`kubectl delete crd -l app.kubernetes.io/instance=cert-manager`),
+   (`kubectl --context "$CTX" delete crd sandboxes.agents.x-k8s.io sandboxclaims.extensions.agents.x-k8s.io sandboxtemplates.extensions.agents.x-k8s.io sandboxwarmpools.extensions.agents.x-k8s.io`)
+   and the cert-manager CRDs (`kubectl --context "$CTX" delete crd -l app.kubernetes.io/instance=cert-manager`),
    then the `agent-sandbox-system` and `cert-manager` namespaces, which
    helmfile created outside the releases.
 4. Continue with the infra teardown in `envs/dev/agent-sandbox-gke/README.md`,
