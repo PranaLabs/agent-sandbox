@@ -133,7 +133,8 @@ releases:
   # The sandbox gateway's platform (gateway-platform.md). These releases carry
   # the label group=gateway-platform and need none of the releases above, so
   # `helmfile -l group=gateway-platform sync` changes nothing else. Run
-  # gateway-keys.sh before the first sync.
+  # gateway-keys.sh before the first sync. The platform release needs
+  # cert-manager, which issues the scoped router's certificate.
   - name: pranalab-gateway-platform
     namespace: sandbox-gateway-system
     createNamespace: true
@@ -148,6 +149,8 @@ releases:
 
   - name: sandbox-router-scoped
     namespace: sandbox-router-scoped
+    # pranalab-gateway-platform owns this namespace.
+    createNamespace: false
     chart: git::https://github.com/kubernetes-sigs/agent-sandbox.git@sandbox-router/helm?ref=4863a629bd6ea0c53a70c1712c46058f4b46f81b
     labels:
       group: gateway-platform

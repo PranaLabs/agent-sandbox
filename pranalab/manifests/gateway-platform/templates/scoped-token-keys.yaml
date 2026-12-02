@@ -1,14 +1,25 @@
-# The public half of the gateway's scoped-token v2 signing keys, which
-# sandbox-router-scoped verifies with. The name carries the key set's version:
-# the router reads the file only at startup, so a new name in its Pod
-# template is what rolls it onto a new set (gateway-platform.md, key rotation).
-{{- $set := required "scopedTokenKeys is required (values/scoped-token-keys.yaml)" .Values.scopedTokenKeys }}
+# The public halves of the gateway's scoped-token v2 signing keys, which
+# sandbox-router-scoped verifies with. One immutable ConfigMap per key-set
+# version. The router reads the file only at startup, so the active version's
+# name in its Pod template is what rolls it onto a new set; the older
+# versions stay so that a rolled-back or restarted router can still mount
+# them (gateway-platform.md, key rotation).
+{{- $keys := required "scopedTokenKeys is required (values/scoped-token-keys.yaml)" .Values.scopedTokenKeys }}
+{{- $active := required "scopedTokenKeys.active is required" $keys.active }}
+{{- $found := false }}
+{{- range $set := required "scopedTokenKeys.sets is required" $keys.sets }}
+{{- if eq $set.version $active }}{{ $found = true }}{{ end }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: sandbox-router-scoped-token-keys-{{ required "scopedTokenKeys.version is required" $set.version }}
-  namespace: {{ .Values.scopedRouterNamespace }}
+  name: sandbox-router-scoped-token-keys-{{ required "every key set needs a version" $set.version }}
+  namespace: {{ $.Values.scopedRouterNamespace }}
   labels: {app.kubernetes.io/part-of: sandbox-gateway}
 immutable: true
 data:
-  verification-keys.json: {{ dict "keys" (required "scopedTokenKeys.keys is required" $set.keys) | toJson | quote }}
+  verification-keys.json: {{ dict "keys" (required "every key set needs keys" $set.keys) | toJson | quote }}
+{{- end }}
+{{- if not $found }}
+{{- fail (printf "scopedTokenKeys.active %q is not one of scopedTokenKeys.sets" $active) }}
+{{- end }}

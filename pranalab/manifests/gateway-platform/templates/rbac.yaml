@@ -1,6 +1,11 @@
 # The gateway's identity. It manages its sandboxes' objects in sandbox-gw,
-# elects a leader with a Lease in its own namespace, and reads node stats
-# through the kubelet (nodes/proxy) for usage.
+# elects a leader with one Lease in its own namespace, and reads usage from
+# the kubelets' /metrics/resource and /stats endpoints.
+#
+# The kubelet authorizes those endpoints with nodes/metrics and nodes/stats
+# (KubeletFineGrainedAuthz, on in GKE 1.36). nodes/proxy would also open the
+# kubelet's /exec, /run and /logs on every node, so the gateway never gets it.
+# validating-admission.yaml limits what the gateway may write into sandbox-gw.
 {{- $ns := .Values.sandboxNamespace }}
 apiVersion: v1
 kind: ServiceAccount
@@ -50,9 +55,19 @@ metadata:
   name: sandbox-gateway-leader-election
   namespace: {{ .Release.Namespace }}
 rules:
+  # The chart creates the Lease, so the gateway needs no create or delete,
+  # and only this one Lease.
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    verbs: [get, list, watch, create, update, patch, delete]
+    resourceNames: [sandbox-gateway-leader]
+    verbs: [get, watch, update, patch]
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: sandbox-gateway-leader
+  namespace: {{ .Release.Namespace }}
+spec: {}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -77,7 +92,7 @@ rules:
     resources: [nodes]
     verbs: [get]
   - apiGroups: [""]
-    resources: [nodes/proxy]
+    resources: [nodes/metrics, nodes/stats]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

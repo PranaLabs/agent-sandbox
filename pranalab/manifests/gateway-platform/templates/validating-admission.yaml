@@ -1,0 +1,200 @@
+# Admission limits on what reaches sandbox-gw (gateway-platform.md).
+#
+# RBAC lets the gateway write Sandboxes and NetworkPolicies, and the
+# controller turns a Sandbox's podTemplate into a Pod, so RBAC alone would let
+# a faulty or compromised gateway run any Pod with any identity, or open the
+# network baseline. These built-in ValidatingAdmissionPolicies (no webhook,
+# no extra component) refuse that:
+#
+#   gw-sandbox-shape    Sandboxes the gateway writes, and every Pod created in
+#                       sandbox-gw: the shape of design 5.2
+#   gw-networkpolicy    NetworkPolicies the gateway writes: never the
+#                       platform's, only project- or sandbox-scoped, no
+#                       reserved address ranges, no sandboxd ports
+{{- $ns := .Values.sandboxNamespace }}
+{{- $nfs := .Values.cluster.filestoreServer }}
+{{- $nfsPath := .Values.cluster.filestorePath }}
+{{- /*
+podChecks: the validations of a PodSpec held in variables.ps.
+*/}}
+{{- define "gw.podChecks" }}
+    - expression: "has(variables.ps.runtimeClassName) && variables.ps.runtimeClassName == 'gvisor'"
+      message: "runtimeClassName must be gvisor"
+    - expression: "has(variables.ps.serviceAccountName) && variables.ps.serviceAccountName == 'sandbox-runtime'"
+      message: "serviceAccountName must be sandbox-runtime"
+    - expression: "has(variables.ps.automountServiceAccountToken) && variables.ps.automountServiceAccountToken == false"
+      message: "automountServiceAccountToken must be false"
+    - expression: >-
+        !(has(variables.ps.hostNetwork) && variables.ps.hostNetwork) &&
+        !(has(variables.ps.hostPID) && variables.ps.hostPID) &&
+        !(has(variables.ps.hostIPC) && variables.ps.hostIPC)
+      message: "hostNetwork, hostPID and hostIPC are not allowed"
+    - expression: >-
+        !has(variables.ps.volumes) || variables.ps.volumes.all(v,
+          !has(v.hostPath) && !has(v.secret) && !has(v.projected) &&
+          (has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) ||
+           (has(v.nfs) && v.nfs.server == '{{ .nfs }}' && !v.nfs.path.contains('..') &&
+            (v.nfs.path == '{{ .nfsPath }}' || v.nfs.path.startsWith('{{ .nfsPath }}/')))))
+      message: "volumes may be emptyDir, configMap, downwardAPI or an inline nfs volume under {{ .nfs }}:{{ .nfsPath }}; no hostPath, secret or projected (service account token) volumes"
+{{- range list "containers" "initContainers" }}
+    - expression: >-
+        !has(variables.ps.{{ . }}) || variables.ps.{{ . }}.all(c,
+          !(has(c.securityContext) && has(c.securityContext.privileged) && c.securityContext.privileged) &&
+          !(has(c.securityContext) && has(c.securityContext.capabilities) &&
+            has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)) &&
+          (!has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef))) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef))))
+      message: "{{ . }} may not be privileged, add capabilities, use hostPort or read Secrets through env"
+{{- end }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gw-sandbox-shape
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [agents.x-k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [sandboxes]
+  # The controller and administrators update Sandboxes too; only the
+  # gateway's writes are limited here. The Pod policy below covers everyone.
+  matchConditions:
+    - name: gateway-only
+      expression: "request.userInfo.username == '{{ .Values.gatewayUser }}'"
+  variables:
+    - name: ps
+      expression: "object.spec.podTemplate.spec"
+  validations:
+{{- include "gw.podChecks" (dict "nfs" $nfs "nfsPath" $nfsPath) }}
+    - expression: "!has(object.spec.volumeClaimTemplates) || size(object.spec.volumeClaimTemplates) == 0"
+      message: "volumeClaimTemplates are not allowed"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gw-sandbox-shape
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  policyName: gw-sandbox-shape
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}
+---
+# The same shape for every Pod created in sandbox-gw, whoever creates it: the
+# controller creates the Pods, so this catches a Sandbox written by anyone.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gw-pod-shape
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  variables:
+    - name: ps
+      expression: "object.spec"
+  validations:
+{{- include "gw.podChecks" (dict "nfs" $nfs "nfsPath" $nfsPath) }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gw-pod-shape
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  policyName: gw-pod-shape
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}
+---
+# NetworkPolicies only add allowances, so the gateway must neither touch the
+# platform's baseline nor add a policy that reopens what the baseline closes.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gw-networkpolicy
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+  matchConditions:
+    - name: gateway-only
+      expression: "request.userInfo.username == '{{ .Values.gatewayUser }}'"
+  variables:
+    - name: isDelete
+      expression: "request.operation == 'DELETE'"
+    - name: reserved
+      expression: {{ printf "['%s']" (join "', '" .Values.reservedCIDRs) | quote }}
+    - name: ingress
+      expression: "variables.isDelete || !has(object.spec.ingress) ? [] : object.spec.ingress"
+    - name: egress
+      expression: "variables.isDelete || !has(object.spec.egress) ? [] : object.spec.egress"
+  validations:
+    - expression: >-
+        request.operation == 'CREATE' ||
+        !(has(oldObject.metadata.labels) && oldObject.metadata.labels.exists(k, k == 'gw.pranalab.ai/owner' && oldObject.metadata.labels[k] == 'platform'))
+      message: "platform-owned NetworkPolicies (gw.pranalab.ai/owner=platform) cannot be changed or deleted by the gateway"
+    - expression: >-
+        variables.isDelete ||
+        (has(object.metadata.labels) &&
+         object.metadata.labels.exists(k, k == 'gw.pranalab.ai/owner' && object.metadata.labels[k] == 'gateway') &&
+         object.metadata.labels.exists(k, k == 'app.kubernetes.io/managed-by' && object.metadata.labels[k] == 'sandbox-gateway'))
+      message: "the gateway's NetworkPolicies must carry gw.pranalab.ai/owner=gateway and app.kubernetes.io/managed-by=sandbox-gateway"
+    - expression: >-
+        variables.isDelete ||
+        (has(object.spec.podSelector.matchLabels) &&
+         object.spec.podSelector.matchLabels.exists(k, (k == 'gw.pranalab.ai/project' || k == 'gw.pranalab.ai/sandbox') && object.spec.podSelector.matchLabels[k] != ''))
+      message: "podSelector.matchLabels must name a gw.pranalab.ai/project or gw.pranalab.ai/sandbox"
+    # A rule without from or to matches every peer.
+    - expression: >-
+        variables.ingress.all(r, has(r.from) && size(r.from) > 0) &&
+        variables.egress.all(r, has(r.to) && size(r.to) > 0)
+      message: "every rule must name its peers"
+    - expression: >-
+        variables.ingress.all(r, r.from.all(p, !has(p.namespaceSelector) &&
+          (has(p.ipBlock) || (has(p.podSelector) && has(p.podSelector.matchLabels) && 'gw.pranalab.ai/project' in p.podSelector.matchLabels)))) &&
+        variables.egress.all(r, r.to.all(p, !has(p.namespaceSelector) &&
+          (has(p.ipBlock) || (has(p.podSelector) && has(p.podSelector.matchLabels) && 'gw.pranalab.ai/project' in p.podSelector.matchLabels))))
+      message: "peers must be Pods of a gw.pranalab.ai/project in this namespace or ipBlocks; namespaceSelector is not allowed"
+    - expression: >-
+        variables.ingress.all(r, r.from.all(p, !has(p.ipBlock) ||
+          (isCIDR(p.ipBlock.cidr) && cidr(p.ipBlock.cidr).ip().family() == 4 &&
+           variables.reserved.all(x, !cidr(x).containsCIDR(cidr(p.ipBlock.cidr)) && !cidr(p.ipBlock.cidr).containsCIDR(cidr(x)))))) &&
+        variables.egress.all(r, r.to.all(p, !has(p.ipBlock) ||
+          (isCIDR(p.ipBlock.cidr) && cidr(p.ipBlock.cidr).ip().family() == 4 &&
+           variables.reserved.all(x, !cidr(x).containsCIDR(cidr(p.ipBlock.cidr)) && !cidr(p.ipBlock.cidr).containsCIDR(cidr(x))))))
+      message: "ipBlock must be IPv4 and may not overlap private, CGNAT, link-local (metadata), loopback, multicast or cluster ranges"
+    - expression: >-
+        variables.ingress.all(r, has(r.ports) && size(r.ports) > 0 && r.ports.all(p, has(p.port) && type(p.port) == int &&
+          !({{ .Values.sandboxdPorts | toJson }}.exists(s, p.port == s || (has(p.endPort) && p.port <= s && p.endPort >= s))))) &&
+        variables.egress.all(r, has(r.ports) && size(r.ports) > 0 && r.ports.all(p, has(p.port) && type(p.port) == int))
+      message: "every rule must list numeric ports, and ingress may not open sandboxd's ports {{ .Values.sandboxdPorts | toJson }}"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gw-networkpolicy
+  labels: {app.kubernetes.io/part-of: sandbox-gateway}
+spec:
+  policyName: gw-networkpolicy
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}

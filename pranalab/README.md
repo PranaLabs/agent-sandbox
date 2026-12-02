@@ -26,8 +26,8 @@ This directory owns what runs inside the cluster.
 | `agent-sandbox` | `agent-sandbox-system` | The controller chart (`helm/`) with its CRDs, extensions on, the sustained high-throughput profile from `docs/performance-tuning.md`, tracing off, on the `system` pool. |
 | `pranalab-platform` | `agent-sandbox-system` | [`manifests/platform`](manifests/platform): the router's CA and certificate, Managed Prometheus `PodMonitoring` and `Rules`, the router's internal load balancer, and the `gvisor-burstable`, `gvisor-swap-burstable` and `gvisor-tiny` SandboxTemplates with empty warm pools in `sandbox-poc`. |
 | `sandbox-router` | `agent-sandbox-system` | The router chart (`sandbox-router/helm/`): 2 replicas, `tokenreview` authorization that rejects tokenless requests, TLS, PodDisruptionBudget and NetworkPolicy, on the `system` pool. |
-| `pranalab-gateway-platform` | `sandbox-gateway-system` | [`manifests/gateway-platform`](manifests/gateway-platform): the sandbox gateway's namespaces `sandbox-gw` and `sandbox-router-scoped`, the baseline NetworkPolicies of `sandbox-gw`, the gateway's RBAC, Redis, and the scoped router's verification keys. See [gateway-platform.md](gateway-platform.md). |
-| `sandbox-router-scoped` | `sandbox-router-scoped` | A second router from the same chart and image: `scoped-token` v2 authorization for the gateway's sandboxes in `sandbox-gw`. |
+| `pranalab-gateway-platform` | `sandbox-gateway-system` | [`manifests/gateway-platform`](manifests/gateway-platform): the sandbox gateway's namespaces `sandbox-gw` and `sandbox-router-scoped`, the baseline NetworkPolicies and ValidatingAdmissionPolicies of `sandbox-gw`, the gateway's RBAC and egress policy, Redis, and the scoped router's certificate, NetworkPolicy and verification keys. See [gateway-platform.md](gateway-platform.md). |
+| `sandbox-router-scoped` | `sandbox-router-scoped` | A second router from the same chart and image: HTTPS and `scoped-token` v2 authorization for the gateway's sandboxes in `sandbox-gw`. |
 
 The last two releases carry the label `group=gateway-platform` and depend on
 no other release. Sync them alone with `helmfile -l group=gateway-platform

@@ -25,16 +25,19 @@ router:
 authz:
   mode: scoped-token
 
-# Plain HTTP on 8080 inside the cluster. The PoC CA's Issuer is namespaced to
-# agent-sandbox-system, so it cannot sign a certificate here.
+# HTTPS on 8443 with a certificate from the gateway platform's CA
+# (manifests/gateway-platform/templates/scoped-router.yaml). The chart also
+# always listens on plain 8080, which the platform's NetworkPolicy keeps
+# unreachable.
 tls:
-  enabled: false
+  enabled: true
+  secretName: sandbox-router-scoped-tls
 
 extraVolumes:
   - name: scoped-token-verification-keys
     configMap:
       # A new name for each key-set version rolls the Deployment.
-      name: sandbox-router-scoped-token-keys-{{ .Values.scopedTokenKeys.version }}
+      name: sandbox-router-scoped-token-keys-{{ .Values.scopedTokenKeys.active }}
       items:
         - key: verification-keys.json
           path: verification-keys.json
@@ -50,15 +53,7 @@ pdb:
   enabled: true
   minAvailable: 1
 
+# The platform release renders an exact NetworkPolicy instead
+# (manifests/gateway-platform/templates/scoped-router.yaml).
 networkPolicy:
-  enabled: true
-  # Only the gateway's namespace sends requests.
-  proxyIngressFrom:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: sandbox-gateway-system
-  metricsIngressFrom:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: gke-gmp-system
-  apiServerCIDRs: []
+  enabled: false

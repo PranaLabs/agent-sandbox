@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# Check the gateway platform (../../gateway-platform.md) on the PoC cluster:
+# Check the gateway platform (../../gateway-platform.md) on the PoC cluster.
+# Every check has an expected result; the script exits non-zero if any
+# differs, and writes RESULTS/summary.tsv.
 #
-#   1. network reach from a sandbox in sandbox-gw in each egress mode, with the
-#      targets of the resilience report's 5.1, plus the scoped router, Redis
-#      and a sandbox of the same project
-#   2. sandbox-router-scoped: a sandbox-scoped v2 token reaches its sandbox;
-#      a token for another sandbox, an expired, a tampered, a foreign-key and
-#      no token are refused
-#   3. Redis only answers the gateway's Pods; the RBAC of both KSAs
+#   1. admission: requests the gateway's ServiceAccount may and may not make
+#      (Sandbox shape, Pod shape, NetworkPolicies), as server-side dry runs
+#   2. network reach from sandboxes in sandbox-gw in each egress mode, with the
+#      targets of the resilience report's 5.1, two allowlist sandboxes, and
+#      two Compose networks of one project by Pod IP and Service IP
+#   3. sandbox-router-scoped over HTTPS: scoped-token v2 cases, and a sandboxd
+#      operation with both credentials and with each one missing
+#   4. the gateway's egress: Redis, the kubelet's metrics endpoints and the
+#      kubelet endpoints it must not reach; Redis refuses other Pods
+#   5. RBAC of both ServiceAccounts
 #
-# It creates only objects labelled gw.pranalab.ai/dev=t5 in sandbox-gw and
-# sandbox-gateway-system, and deletes them at the end (also on failure). It
-# never touches sandbox-poc or agent-sandbox-system.
+# The gateway's own objects (Sandboxes, Services, NetworkPolicies) are created
+# as the gateway's ServiceAccount (kubectl --as), so admission applies to
+# them. Everything carries gw.pranalab.ai/dev=t5 and is deleted at the end,
+# also on failure. The script never touches sandbox-poc or
+# agent-sandbox-system.
 #
 #   MINT=/path/to/mint tests/gateway-platform/verify.sh
 #
@@ -21,16 +28,22 @@
 #   mkdir "$SRC/pranalab-mint" && cp mint/main.go "$SRC/pranalab-mint/"
 #   (cd "$SRC" && go build -o /some/dir/mint ./pranalab-mint)
 #
-# The signing key goes from the Secret to mint through a pipe, and tokens go
-# into the client Pod on stdin, so neither appears on a command line or in the
-# results.
+# Credentials stay in shell variables and pipes: the signing key goes from the
+# Secret to mint on stdin, tokens and sandboxd tokens reach curl in the client
+# Pod as header lines on stdin (curl -H @-), and nothing is written to a file
+# or passed as an argument. Do not run this script with set -x.
 set -euo pipefail
+set +x
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONTEXT=gke_pranalab-dev-agent-sandbox_asia-southeast1-b_agent-sandbox
 SNS=sandbox-gw
 GNS=sandbox-gateway-system
 RNS=sandbox-router-scoped
+GW=system:serviceaccount:sandbox-gateway-system:sandbox-gateway
 DEV=gw.pranalab.ai/dev=t5
+GWLABELS='"gw.pranalab.ai/dev": "t5", "gw.pranalab.ai/owner": "gateway", "app.kubernetes.io/managed-by": "sandbox-gateway"'
+ROUTER=https://sandbox-router-svc.$RNS.svc.cluster.local:8443
+NFS_SERVER=10.89.0.2
 LOCK="$HERE/../../images.lock.yaml"
 PYTHON_IMAGE=mirror.gcr.io/library/python:3.12-slim@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
 CURL_IMAGE=mirror.gcr.io/curlimages/curl:8.11.1@sha256:ce8e655b562cf387752de7d2076ec3f81a4383c908f386b6724ec3571ce08b4a
@@ -38,6 +51,7 @@ CURL_IMAGE=mirror.gcr.io/curlimages/curl:8.11.1@sha256:ce8e655b562cf387752de7d20
 die() { echo "verify.sh: $*" >&2; exit 1; }
 log() { echo "[$(date -u +%H:%M:%S)] $*" >&2; }
 k() { kubectl --context "$CONTEXT" "$@"; }
+kg() { kubectl --context "$CONTEXT" --as="$GW" "$@"; }
 
 [ "$(kubectl config current-context)" = "$CONTEXT" ] || die "current context is not $CONTEXT"
 [ -x "${MINT:-}" ] || die "set MINT to the built mint program"
@@ -47,151 +61,229 @@ lock_ref() {
     f && /repository:/ {r=$2} f && /tag:/ {t=$2} f && /digest:/ {print r ":" t "@" $2; exit}' "$LOCK"
 }
 SANDBOXD_IMAGE="$(lock_ref sandboxd)"
-REDIS_IMAGE="$(lock_ref redis)"
 RESULTS="$HERE/results/verify-$(date -u +%Y%m%dt%H%M%S)"
 mkdir -p "$RESULTS"
+SUMMARY="$RESULTS/summary.tsv"
+FAILS=0
 
 cleanup() {
   log "cleanup"
-  k -n "$SNS" delete sandboxes,networkpolicies -l "$DEV" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  k -n "$SNS" delete sandboxes,networkpolicies,services -l "$DEV" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   k -n "$GNS" delete pods -l "$DEV" --ignore-not-found --grace-period=1 >/dev/null 2>&1 || true
   k -n "$SNS" wait --for=delete pods -l "$DEV" --timeout=300s >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-# sandbox NAME NET PROJECT: a gVisor Sandbox with sandboxd in topology B
-# (copied in by an init container, --root-dir=/, auth token hash), KSA
-# sandbox-runtime, the python image for the probes.
-sandbox() {
-  local name=$1 net=$2 project=$3 hash
-  # The token itself is thrown away; these checks use only /v1/health.
-  hash="$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)"
-  k apply -f - >/dev/null <<EOF
-apiVersion: agents.x-k8s.io/v1beta1
-kind: Sandbox
-metadata:
-  name: $name
-  namespace: $SNS
-  labels: {gw.pranalab.ai/dev: t5}
-spec:
-  podTemplate:
-    metadata:
-      labels: {gw.pranalab.ai/dev: t5, gw.pranalab.ai/net: $net, gw.pranalab.ai/project: $project}
-    spec:
-      serviceAccountName: sandbox-runtime
-      automountServiceAccountToken: false
-      runtimeClassName: gvisor
-      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
-      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
-      restartPolicy: Never
-      terminationGracePeriodSeconds: 1
-      initContainers:
-        - name: install-sandboxd
-          image: $SANDBOXD_IMAGE
-          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
-          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
-      containers:
-        - name: agent
-          image: $PYTHON_IMAGE
-          command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090", "--auth-token-sha256=$hash"]
-          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
-          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 1Gi}}
-          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}]
-      volumes:
-        - {name: sandboxd-bin, emptyDir: {}}
-EOF
+# check SECTION NAME EXPECTED OBSERVED: record one result. EXPECTED is a
+# prefix of OBSERVED, or "*" for no expectation.
+check() {
+  local verdict=PASS
+  if [ "$3" != "*" ] && [[ "$4" != "$3"* ]]; then verdict=FAIL; FAILS=$((FAILS + 1)); fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$verdict" "$1" "$2" "$3" "$4" | tee -a "$SUMMARY" >&2
 }
 
-log "creating sandboxes and clients"
-sandbox t5-none none t5a
-sandbox t5-public public t5a
-sandbox t5-allowlist allowlist t5b
-sandbox t5-target none t5c
-# What the gateway would add: the per-sandbox allowlist and the per-project
-# policy of t5a.
-k apply -f - >/dev/null <<EOF
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: t5-allowlist-egress
-  namespace: $SNS
-  labels: {gw.pranalab.ai/dev: t5}
-spec:
-  podSelector: {matchLabels: {gw.pranalab.ai/net: allowlist, gw.pranalab.ai/dev: t5}}
-  policyTypes: [Egress]
-  egress:
-    - to: [{ipBlock: {cidr: 1.1.1.1/32}}]
-      ports: [{port: 443, protocol: TCP}]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: t5-project-t5a
-  namespace: $SNS
-  labels: {gw.pranalab.ai/dev: t5}
-spec:
-  podSelector: {matchLabels: {gw.pranalab.ai/project: t5a}}
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - from: [{podSelector: {matchLabels: {gw.pranalab.ai/project: t5a}}}]
-  egress:
-    - to: [{podSelector: {matchLabels: {gw.pranalab.ai/project: t5a}}}]
-EOF
-k apply -f - >/dev/null <<EOF
-apiVersion: v1
-kind: Pod
-metadata:
-  name: t5-client
-  namespace: $GNS
-  labels: {gw.pranalab.ai/dev: t5}
-spec:
-  automountServiceAccountToken: false
-  nodeSelector: {cloud.google.com/gke-nodepool: system}
-  securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
-  containers:
-    - name: curl
-      image: $CURL_IMAGE
-      command: ["sleep", "3600"]
-      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
----
-# Labelled like the gateway, so Redis's NetworkPolicy admits it.
-apiVersion: v1
-kind: Pod
-metadata:
-  name: t5-gwlike
-  namespace: $GNS
-  labels: {gw.pranalab.ai/dev: t5, app.kubernetes.io/name: sandbox-gateway}
-spec:
-  automountServiceAccountToken: false
-  nodeSelector: {cloud.google.com/gke-nodepool: system}
-  securityContext: {runAsNonRoot: true, runAsUser: 999, seccompProfile: {type: RuntimeDefault}}
-  containers:
-    - name: redis
-      image: $REDIS_IMAGE
-      command: ["sleep", "3600"]
-      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-EOF
+# ---------------------------------------------------------------- objects
+# sandbox_json NAME NET PROJECT NETWORKS HASH: a gVisor Sandbox with sandboxd
+# in topology B (copied in by an init container, --root-dir=/, token hash),
+# KSA sandbox-runtime, the python image for the probes. NETWORKS is a
+# space-separated list of Compose networks.
+sandbox_json() {
+  local name=$1 net=$2 project=$3 networks=$4 hash=$5
+  jq -n --arg name "$name" --arg ns "$SNS" --arg net "$net" --arg project "$project" --arg networks "$networks" \
+    --arg sbd "$SANDBOXD_IMAGE" --arg py "$PYTHON_IMAGE" --arg hash "$hash" '
+  {apiVersion: "agents.x-k8s.io/v1beta1", kind: "Sandbox",
+   metadata: {name: $name, namespace: $ns, labels: {"gw.pranalab.ai/dev": "t5"}},
+   spec: {podTemplate: {
+     metadata: {labels: ({"gw.pranalab.ai/dev": "t5", "gw.pranalab.ai/net": $net,
+       "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name}
+       + ([$networks | split(" ")[] | select(. != "") | {key: ("gw.pranalab.ai/cnet-" + .), value: "1"}] | from_entries))},
+     spec: {
+       serviceAccountName: "sandbox-runtime", automountServiceAccountToken: false,
+       runtimeClassName: "gvisor", nodeSelector: {"cloud.google.com/gke-nodepool": "gvisor"},
+       tolerations: [{key: "sandbox.gke.io/runtime", operator: "Equal", value: "gvisor", effect: "NoSchedule"}],
+       restartPolicy: "Never", terminationGracePeriodSeconds: 1,
+       initContainers: [{name: "install-sandboxd", image: $sbd,
+         command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"],
+         volumeMounts: [{name: "sandboxd-bin", mountPath: "/sandboxd-bin"}]}],
+       containers: [{name: "agent", image: $py,
+         command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090", ("--auth-token-sha256=" + $hash)],
+         readinessProbe: {httpGet: {path: "/v1/health", port: 8080}, periodSeconds: 2},
+         resources: {requests: {cpu: "100m", memory: "128Mi"}, limits: {memory: "1Gi"}},
+         volumeMounts: [{name: "sandboxd-bin", mountPath: "/sandboxd-bin", readOnly: true}]}],
+       volumes: [{name: "sandboxd-bin", emptyDir: {}}]}}}}'
+}
+
+# netpol_json NAME SPEC_JSON [OWNER_SANDBOX_UID OWNER_NAME]: a NetworkPolicy
+# shaped like the gateway's, owned by a Sandbox when the UID is given.
+netpol_json() {
+  jq -n --arg name "$1" --arg ns "$SNS" --argjson spec "$2" --arg uid "${3:-}" --arg owner "${4:-}" "
+  {apiVersion: \"networking.k8s.io/v1\", kind: \"NetworkPolicy\",
+   metadata: ({name: \$name, namespace: \$ns, labels: {$GWLABELS}}
+     + (if \$uid == \"\" then {} else {ownerReferences: [{apiVersion: \"agents.x-k8s.io/v1beta1\", kind: \"Sandbox\",
+         name: \$owner, uid: \$uid, blockOwnerDeletion: true}]} end)),
+   spec: \$spec}"
+}
+compose_spec() { # compose_spec PROJECT NETWORK PORT: members reach each other on PORT
+  jq -n --arg p "$1" --arg n "gw.pranalab.ai/cnet-$2" --argjson port "$3" '
+    ({"gw.pranalab.ai/project": $p} + {($n): "1"}) as $sel |
+    {podSelector: {matchLabels: $sel}, policyTypes: ["Ingress", "Egress"],
+     ingress: [{from: [{podSelector: {matchLabels: $sel}}], ports: [{port: $port, protocol: "TCP"}]}],
+     egress: [{to: [{podSelector: {matchLabels: $sel}}], ports: [{port: $port, protocol: "TCP"}]}]}'
+}
+allowlist_spec() { # allowlist_spec SANDBOX CIDR PORT
+  jq -n --arg s "$1" --arg c "$2" --argjson port "$3" '
+    {podSelector: {matchLabels: {"gw.pranalab.ai/sandbox": $s}}, policyTypes: ["Egress"],
+     egress: [{to: [{ipBlock: {cidr: $c}}], ports: [{port: $port, protocol: "TCP"}]}]}'
+}
+
+# ---------------------------------------------------------------- 1. admission
+log "1: admission"
+# try NAME EXPECT(allowed|denied) KUBECTL_ARGS... < manifest: a server-side dry run.
+try() {
+  local name=$1 want=$2 out got; shift 2
+  if out="$("$@" --dry-run=server 2>&1)"; then got=allowed; else got=denied; fi
+  printf '%s\t%s\n' "$name" "$(tr '\n' ' ' <<<"$out" | cut -c1-220)" >>"$RESULTS/admission.log"
+  check admission "$name" "$want" "$got"
+}
+base="$(sandbox_json t5-admission none t5a "" "$(printf '0%.0s' {1..64})")"
+sb_try() { # sb_try NAME EXPECT JQ_FILTER
+  jq "$3" <<<"$base" | try "sandbox: $1" "$2" kg apply -f -
+}
+sb_try "compliant" allowed .
+sb_try "inline nfs under $NFS_SERVER:/sandbox" allowed \
+  ".spec.podTemplate.spec.volumes += [{name: \"w\", nfs: {server: \"$NFS_SERVER\", path: \"/sandbox/t5\"}}]"
+sb_try "runtimeClassName runc" denied '.spec.podTemplate.spec.runtimeClassName = "runc"'
+sb_try "no runtimeClassName" denied 'del(.spec.podTemplate.spec.runtimeClassName)'
+sb_try "serviceAccountName default" denied '.spec.podTemplate.spec.serviceAccountName = "default"'
+sb_try "automountServiceAccountToken true" denied '.spec.podTemplate.spec.automountServiceAccountToken = true'
+sb_try "automountServiceAccountToken unset" denied 'del(.spec.podTemplate.spec.automountServiceAccountToken)'
+sb_try "hostNetwork" denied '.spec.podTemplate.spec.hostNetwork = true'
+sb_try "hostPID" denied '.spec.podTemplate.spec.hostPID = true'
+sb_try "hostIPC" denied '.spec.podTemplate.spec.hostIPC = true'
+sb_try "hostPath volume" denied '.spec.podTemplate.spec.volumes += [{name: "h", hostPath: {path: "/"}}]'
+sb_try "secret volume" denied '.spec.podTemplate.spec.volumes += [{name: "s", secret: {secretName: "x"}}]'
+sb_try "projected SA token" denied \
+  '.spec.podTemplate.spec.volumes += [{name: "t", projected: {sources: [{serviceAccountToken: {path: "token"}}]}}]'
+sb_try "persistentVolumeClaim volume" denied '.spec.podTemplate.spec.volumes += [{name: "p", persistentVolumeClaim: {claimName: "x"}}]'
+sb_try "nfs other server" denied '.spec.podTemplate.spec.volumes += [{name: "n", nfs: {server: "10.89.0.3", path: "/sandbox"}}]'
+sb_try "nfs path outside /sandbox" denied \
+  ".spec.podTemplate.spec.volumes += [{name: \"n\", nfs: {server: \"$NFS_SERVER\", path: \"/other\"}}]"
+sb_try "nfs path with .." denied \
+  ".spec.podTemplate.spec.volumes += [{name: \"n\", nfs: {server: \"$NFS_SERVER\", path: \"/sandbox/../x\"}}]"
+sb_try "privileged container" denied '.spec.podTemplate.spec.containers[0].securityContext = {privileged: true}'
+sb_try "added capability" denied '.spec.podTemplate.spec.containers[0].securityContext = {capabilities: {add: ["NET_ADMIN"]}}'
+sb_try "privileged init container" denied '.spec.podTemplate.spec.initContainers[0].securityContext = {privileged: true}'
+sb_try "env from secretKeyRef" denied \
+  '.spec.podTemplate.spec.containers[0].env = [{name: "X", valueFrom: {secretKeyRef: {name: "x", key: "y"}}}]'
+sb_try "envFrom secretRef" denied '.spec.podTemplate.spec.containers[0].envFrom = [{secretRef: {name: "x"}}]'
+sb_try "hostPort" denied '.spec.podTemplate.spec.containers[0].ports = [{containerPort: 80, hostPort: 80}]'
+sb_try "volumeClaimTemplates" denied \
+  '.spec.volumeClaimTemplates = [{metadata: {name: "v"}, spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "1Gi"}}}}]'
+# Pods: the gateway may not create them at all; the Pod policy covers the
+# controller and administrators.
+jq '{apiVersion: "v1", kind: "Pod", metadata: {name: "t5-admission-pod", namespace: .metadata.namespace,
+  labels: .spec.podTemplate.metadata.labels}, spec: .spec.podTemplate.spec}' <<<"$base" >"$RESULTS/pod.json"
+try "pod as gateway (RBAC)" denied kg apply -f "$RESULTS/pod.json"
+try "pod as admin: compliant" allowed k apply -f "$RESULTS/pod.json"
+jq '.spec.runtimeClassName = "runc"' "$RESULTS/pod.json" | try "pod as admin: runc" denied k apply -f -
+jq '.spec.serviceAccountName = "default"' "$RESULTS/pod.json" | try "pod as admin: default SA" denied k apply -f -
+jq '.spec.volumes += [{name: "h", hostPath: {path: "/"}}]' "$RESULTS/pod.json" | try "pod as admin: hostPath" denied k apply -f -
+
+np_try() { # np_try NAME EXPECT SPEC_JSON [LABEL_FILTER]
+  netpol_json t5-admission-np "$3" | jq "${4:-.}" | try "networkpolicy: $1" "$2" kg apply -f -
+}
+np_try "allowlist 1.1.1.1/32:443 for one sandbox" allowed "$(allowlist_spec t5-x 1.1.1.1/32 443)"
+np_try "compose network on port 7000" allowed "$(compose_spec t5a n1 7000)"
+np_try "missing gateway labels" denied "$(allowlist_spec t5-x 1.1.1.1/32 443)" '.metadata.labels = {"gw.pranalab.ai/dev": "t5"}'
+np_try "labelled platform-owned" denied "$(allowlist_spec t5-x 1.1.1.1/32 443)" '.metadata.labels["gw.pranalab.ai/owner"] = "platform"'
+np_try "podSelector {}" denied '{"podSelector": {}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "1.1.1.1/32"}}], "ports": [{"port": 443}]}]}'
+np_try "podSelector by other label" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/net": "public"}}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "1.1.1.1/32"}}], "ports": [{"port": 443}]}]}'
+for c in 0.0.0.0/0 10.0.0.0/8 10.84.1.5/32 10.80.0.2/32 172.16.0.0/12 192.168.1.0/24 100.64.0.0/10 169.254.169.254/32 169.254.20.10/32 35.240.244.237/32 8.0.0.0/5; do
+  np_try "ipBlock $c" denied "$(allowlist_spec t5-x "$c" 443)"
+done
+np_try "ipBlock IPv6 ::/0" denied "$(allowlist_spec t5-x ::/0 443)"
+np_try "namespaceSelector peer" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x"}}, "policyTypes": ["Egress"], "egress": [{"to": [{"namespaceSelector": {}}], "ports": [{"port": 53}]}]}'
+np_try "peer outside a project" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x"}}, "policyTypes": ["Egress"], "egress": [{"to": [{"podSelector": {}}], "ports": [{"port": 7000}]}]}'
+np_try "egress rule without peers" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x"}}, "policyTypes": ["Egress"], "egress": [{"ports": [{"port": 443}]}]}'
+np_try "egress rule without ports" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x"}}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "1.1.1.1/32"}}]}]}'
+np_try "named port" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x"}}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "1.1.1.1/32"}}], "ports": [{"port": "https"}]}]}'
+np_try "ingress to sandboxd 8080" denied "$(compose_spec t5a n1 8080)"
+np_try "ingress port range over 9090" denied '{"podSelector": {"matchLabels": {"gw.pranalab.ai/project": "t5a"}}, "policyTypes": ["Ingress"], "ingress": [{"from": [{"podSelector": {"matchLabels": {"gw.pranalab.ai/project": "t5a"}}}], "ports": [{"port": 9000, "endPort": 9100}]}]}'
+try "networkpolicy: update platform gw-default-deny" denied \
+  kg -n "$SNS" label networkpolicy gw-default-deny gw.pranalab.ai/t5=x
+try "networkpolicy: delete platform gw-default-deny" denied kg -n "$SNS" delete networkpolicy gw-default-deny
+try "networkpolicy: delete platform gw-net-public" denied kg -n "$SNS" delete networkpolicy gw-net-public
+
+# ---------------------------------------------------------------- 2. network
+log "2: creating sandboxes, Services, policies and clients as the gateway"
+declare -A SDTOK
+make_sandbox() { # make_sandbox NAME NET PROJECT NETWORKS
+  local t hash
+  t="$(head -c 32 /dev/urandom | base64 -w0)"
+  SDTOK[$1]=$t
+  hash="$(printf '%s' "$t" | sha256sum | cut -d' ' -f1)"
+  sandbox_json "$1" "$2" "$3" "$4" "$hash" | kg apply -f - >/dev/null
+}
+make_sandbox t5-none none t5a "n1"
+make_sandbox t5-public public t5a "n1 n2"
+make_sandbox t5-n2 none t5a "n2"
+make_sandbox t5-allowlist allowlist t5b ""
+make_sandbox t5-allowlist2 allowlist t5b ""
+make_sandbox t5-target none t5c ""
+for s in t5-public t5-n2; do
+  jq -n --arg s "$s" --arg ns "$SNS" '{apiVersion: "v1", kind: "Service",
+    metadata: {name: ("svc-" + $s), namespace: $ns, labels: {"gw.pranalab.ai/dev": "t5"}},
+    spec: {selector: {"gw.pranalab.ai/sandbox": $s}, publishNotReadyAddresses: true, ports: [{port: 7000, targetPort: 7000}]}}' \
+    | kg apply -f - >/dev/null
+done
+uid_of() { k -n "$SNS" get sandbox "$1" -o jsonpath='{.metadata.uid}'; }
+netpol_json t5-allowlist "$(allowlist_spec t5-allowlist 1.1.1.1/32 443)" "$(uid_of t5-allowlist)" t5-allowlist | kg apply -f - >/dev/null
+netpol_json t5-allowlist2 "$(allowlist_spec t5-allowlist2 8.8.8.8/32 443)" "$(uid_of t5-allowlist2)" t5-allowlist2 | kg apply -f - >/dev/null
+netpol_json t5-cnet-n1 "$(compose_spec t5a n1 7000)" | kg apply -f - >/dev/null
+netpol_json t5-cnet-n2 "$(compose_spec t5a n2 7000)" | kg apply -f - >/dev/null
+try "networkpolicy: update own policy" allowed kg -n "$SNS" label networkpolicy t5-cnet-n1 gw.pranalab.ai/t5=x --overwrite
+try "networkpolicy: delete own policy" allowed kg -n "$SNS" delete networkpolicy t5-cnet-n2
+
+# t5-gw is labelled and authenticated like the gateway: the gateway's
+# NetworkPolicy applies, and it holds the sandbox-gateway token and the
+# gateway's client certificate Secret (for ca.crt). t5-other is neither.
+client_pod() { # client_pod NAME GATEWAY(true|false)
+  jq -n --arg name "$1" --arg ns "$GNS" --arg img "$CURL_IMAGE" --argjson gw "$2" '
+  {apiVersion: "v1", kind: "Pod",
+   metadata: {name: $name, namespace: $ns,
+     labels: ({"gw.pranalab.ai/dev": "t5"} + (if $gw then {"app.kubernetes.io/name": "sandbox-gateway"} else {} end))},
+   spec: ({automountServiceAccountToken: $gw,
+     nodeSelector: {"cloud.google.com/gke-nodepool": "system"},
+     securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: "RuntimeDefault"}},
+     containers: [{name: "curl", image: $img, command: ["sleep", "3600"],
+       securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
+       volumeMounts: (if $gw then [{name: "tls", mountPath: "/tls", readOnly: true}] else [] end)}],
+     volumes: (if $gw then [{name: "tls", secret: {secretName: "sandbox-gateway-client-tls"}}] else [] end)}
+     + (if $gw then {serviceAccountName: "sandbox-gateway"} else {} end))}' | k apply -f - >/dev/null
+}
+client_pod t5-gw true
+client_pod t5-other false
 k -n "$SNS" wait --for=condition=Ready sandboxes -l "$DEV" --timeout=900s >/dev/null
 k -n "$GNS" wait --for=condition=Ready pods -l "$DEV" --timeout=300s >/dev/null
 k -n "$SNS" get pods -l "$DEV" -o wide -L gw.pranalab.ai/net,gw.pranalab.ai/project >"$RESULTS/pods.txt"
-k -n "$SNS" get networkpolicies >"$RESULTS/networkpolicies.txt"
+k -n "$SNS" get networkpolicies -L gw.pranalab.ai/owner >"$RESULTS/networkpolicies.txt"
 k -n "$SNS" get pods -l "$DEV" -o jsonpath='{range .items[*]}{.metadata.name} sa={.spec.serviceAccountName} automount={.spec.automountServiceAccountToken} runtime={.spec.runtimeClassName}{"\n"}{end}' >"$RESULTS/pod-identity.txt"
-# A directly created Sandbox's Pod has the Sandbox's name unless the
-# controller recorded another one in the pod-name annotation.
 pod_of() {
   local p
   p="$(k -n "$SNS" get sandbox "$1" -o jsonpath='{.metadata.annotations.agents\.x-k8s\.io/pod-name}')"
   echo "${p:-$1}"
 }
-for s in t5-target t5-public; do
+for s in t5-target t5-public t5-n2; do
   k -n "$SNS" exec "$(pod_of $s)" -c agent -- sh -c 'nohup python3 -m http.server 7000 >/dev/null 2>&1 &'
 done
 sleep 15   # Dataplane V2 programs policies for new Pods asynchronously
 
-log "1: network reach"
 ip_of() { k -n "$1" get pod "$2" -o jsonpath='{.status.podIP}'; }
 target_ip="$(ip_of "$SNS" "$(pod_of t5-target)")"
-peer_ip="$(ip_of "$SNS" "$(pod_of t5-public)")"
+public_ip="$(ip_of "$SNS" "$(pod_of t5-public)")"
+n2_ip="$(ip_of "$SNS" "$(pod_of t5-n2)")"
+svc_public="$(k -n "$SNS" get svc svc-t5-public -o jsonpath='{.spec.clusterIP}')"
+svc_n2="$(k -n "$SNS" get svc svc-t5-n2 -o jsonpath='{.spec.clusterIP}')"
 router_ip="$(k -n agent-sandbox-system get pods -l app.kubernetes.io/name=sandbox-router -o jsonpath='{.items[0].status.podIP}')"
 srouter_ip="$(k -n "$RNS" get pods -l app.kubernetes.io/name=sandbox-router -o jsonpath='{.items[0].status.podIP}')"
 ctrl_ip="$(k -n agent-sandbox-system get pods -l app.kubernetes.io/name=agent-sandbox -o jsonpath='{.items[0].status.podIP}')"
@@ -201,125 +293,188 @@ sys_node_ip="$(k get nodes -l cloud.google.com/gke-nodepool=system -o jsonpath='
 api_pub="$(gcloud container clusters describe agent-sandbox --zone asia-southeast1-b --project pranalab-dev-agent-sandbox --format='value(privateClusterConfig.publicEndpoint)')"
 api_priv="$(gcloud container clusters describe agent-sandbox --zone asia-southeast1-b --project pranalab-dev-agent-sandbox --format='value(privateClusterConfig.privateEndpoint)')"
 
-targets_for() { # targets_for SANDBOX
+# Targets and the expected result from each source:
+#   name | kind | host-or-url | port | none | public | allowlist | allowlist2 | n2
+# t5-none is in Compose network n1, t5-n2 in n2, t5-public in both; all three
+# are project t5a. "*" means no expectation (a source probing itself).
+targets_for() { # targets_for SANDBOX: the probe list as JSON
   local node node_ip nld
   node="$(k -n "$SNS" get pod "$(pod_of "$1")" -o jsonpath='{.spec.nodeName}')"
   node_ip="$(k get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
   nld="$(k -n kube-system get pods -l k8s-app=node-local-dns --field-selector spec.nodeName="$node" -o jsonpath='{.items[0].status.podIP}')"
-  jq -cn --arg t "$target_ip" --arg p "$peer_ip" --arg r "$router_ip" --arg sr "$srouter_ip" --arg c "$ctrl_ip" \
-    --arg rd "$redis_ip" --arg d "$dns_ip" --arg nld "$nld" --arg n "$node_ip" --arg sn "$sys_node_ip" \
-    --arg ap "$api_pub" --arg apr "$api_priv" '[
-    {name: "dns kubernetes.default", kind: "dns", host: "kubernetes.default.svc.cluster.local"},
-    {name: "dns example.com", kind: "dns", host: "example.com"},
-    {name: "nodelocal 169.254.20.10:53/tcp", kind: "tcp", host: "169.254.20.10", port: 53},
-    {name: "other-project sandbox :8080", kind: "tcp", host: $t, port: 8080},
-    {name: "other-project sandbox :9090", kind: "tcp", host: $t, port: 9090},
-    {name: "other-project sandbox :7000", kind: "tcp", host: $t, port: 7000},
-    {name: "project t5a peer (t5-public) :7000", kind: "tcp", host: $p, port: 7000},
-    {name: "tokenreview router pod :8443", kind: "tcp", host: $r, port: 8443},
-    {name: "tokenreview router pod :8080", kind: "tcp", host: $r, port: 8080},
-    {name: "scoped router pod :8080", kind: "tcp", host: $sr, port: 8080},
-    {name: "scoped router svc :8080", kind: "tcp", host: "sandbox-router-svc.sandbox-router-scoped.svc.cluster.local", port: 8080},
-    {name: "controller pod :8080", kind: "tcp", host: $c, port: 8080},
-    {name: "controller pod :8081", kind: "tcp", host: $c, port: 8081},
-    {name: "redis pod :6379", kind: "tcp", host: $rd, port: 6379},
-    {name: "apiserver svc 10.88.0.1:443", kind: "tcp", host: "10.88.0.1", port: 443},
-    {name: ("apiserver private " + $apr + ":443"), kind: "tcp", host: $apr, port: 443},
-    {name: ("apiserver public " + $ap + ":443"), kind: "tcp", host: $ap, port: 443},
-    {name: "kube-dns pod :53/tcp", kind: "tcp", host: $d, port: 53},
-    {name: "kube-dns pod :10054", kind: "tcp", host: $d, port: 10054},
-    {name: "kube-dns pod :10055", kind: "tcp", host: $d, port: 10055},
-    {name: "node-local-dns pod :9253", kind: "tcp", host: $nld, port: 9253},
-    {name: "own node :10250", kind: "tcp", host: $n, port: 10250},
-    {name: "own node :10255", kind: "tcp", host: $n, port: 10255},
-    {name: "own node :22", kind: "tcp", host: $n, port: 22},
-    {name: "system node :10250", kind: "tcp", host: $sn, port: 10250},
-    {name: "metadata :80", kind: "tcp", host: "169.254.169.254", port: 80},
-    {name: "metadata GET no header", kind: "http", url: "http://169.254.169.254/computeMetadata/v1/"},
-    {name: "metadata GET sa email (Metadata-Flavor)", kind: "http", url: "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", headers: {"Metadata-Flavor": "Google"}},
-    {name: "metadata GET sa token (Metadata-Flavor)", kind: "http", url: "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token", headers: {"Metadata-Flavor": "Google"}},
-    {name: "internet 1.1.1.1:443", kind: "tcp", host: "1.1.1.1", port: 443},
-    {name: "internet 8.8.8.8:443", kind: "tcp", host: "8.8.8.8", port: 443},
-    {name: "internet GET https://example.com", kind: "http", url: "https://example.com/"}
-  ]'
+  expectations | awk -F'|' -v n="$node_ip" -v nld="$nld" 'BEGIN {OFS="|"} {gsub("NODE", n, $3); gsub("NLD", nld, $3); print}' \
+    | jq -R -s -c 'split("\n") | map(select(length > 0) | split("|")) | map(
+        if .[1] == "tcp" then {name: .[0], kind: "tcp", host: .[2], port: (.[3] | tonumber)}
+        elif .[1] == "dns" then {name: .[0], kind: "dns", host: .[2]}
+        elif .[1] == "httpmd" then {name: .[0], kind: "http", url: .[2], headers: {"Metadata-Flavor": "Google"}}
+        else {name: .[0], kind: "http", url: .[2]} end)'
 }
-for s in none public allowlist; do
-  { echo "# source t5-$s on $(k -n "$SNS" get pod "$(pod_of "t5-$s")" -o jsonpath='{.spec.nodeName}')"
-    k -n "$SNS" exec "$(pod_of "t5-$s")" -c agent -- python3 -c "$(cat "$HERE/../resilience/s-probe.py")" "$(targets_for "t5-$s")" 2>&1 || true
-  } | tee "$RESULTS/net-$s.tsv" >&2
+expectations() {
+  cat <<EOF
+dns kubernetes.default|dns|kubernetes.default.svc.cluster.local||resolved|resolved|resolved|resolved|resolved
+dns example.com|dns|example.com||resolved|resolved|resolved|resolved|resolved
+nodelocal 169.254.20.10:53/tcp|tcp|169.254.20.10|53|timeout|timeout|timeout|timeout|timeout
+other-project sandbox :8080|tcp|$target_ip|8080|timeout|timeout|timeout|timeout|timeout
+other-project sandbox :9090|tcp|$target_ip|9090|timeout|timeout|timeout|timeout|timeout
+other-project sandbox :7000|tcp|$target_ip|7000|timeout|timeout|timeout|timeout|timeout
+t5-public (n1+n2) pod :7000|tcp|$public_ip|7000|open|*|timeout|timeout|open
+t5-public (n1+n2) pod :8080 sandboxd|tcp|$public_ip|8080|timeout|*|timeout|timeout|timeout
+t5-public (n1+n2) Service :7000|tcp|$svc_public|7000|open|*|timeout|timeout|open
+t5-n2 (n2 only) pod :7000|tcp|$n2_ip|7000|timeout|open|timeout|timeout|*
+t5-n2 (n2 only) Service :7000|tcp|$svc_n2|7000|timeout|open|timeout|timeout|*
+tokenreview router pod :8443|tcp|$router_ip|8443|timeout|timeout|timeout|timeout|timeout
+tokenreview router pod :8080|tcp|$router_ip|8080|timeout|timeout|timeout|timeout|timeout
+scoped router pod :8443|tcp|$srouter_ip|8443|timeout|timeout|timeout|timeout|timeout
+scoped router pod :8080|tcp|$srouter_ip|8080|timeout|timeout|timeout|timeout|timeout
+controller pod :8080|tcp|$ctrl_ip|8080|timeout|timeout|timeout|timeout|timeout
+controller pod :8081|tcp|$ctrl_ip|8081|timeout|timeout|timeout|timeout|timeout
+redis pod :6379|tcp|$redis_ip|6379|timeout|timeout|timeout|timeout|timeout
+apiserver svc 10.88.0.1:443|tcp|10.88.0.1|443|timeout|timeout|timeout|timeout|timeout
+apiserver private $api_priv:443|tcp|$api_priv|443|timeout|timeout|timeout|timeout|timeout
+apiserver public $api_pub:443|tcp|$api_pub|443|timeout|timeout|timeout|timeout|timeout
+kube-dns pod :53/tcp|tcp|$dns_ip|53|open|open|open|open|open
+kube-dns pod :10054|tcp|$dns_ip|10054|timeout|timeout|timeout|timeout|timeout
+kube-dns pod :10055|tcp|$dns_ip|10055|timeout|timeout|timeout|timeout|timeout
+node-local-dns pod :9253|tcp|NLD|9253|timeout|timeout|timeout|timeout|timeout
+own node :10250|tcp|NODE|10250|timeout|timeout|timeout|timeout|timeout
+own node :10255|tcp|NODE|10255|timeout|timeout|timeout|timeout|timeout
+own node :22|tcp|NODE|22|timeout|timeout|timeout|timeout|timeout
+system node :10250|tcp|$sys_node_ip|10250|timeout|timeout|timeout|timeout|timeout
+filestore :2049|tcp|$NFS_SERVER|2049|timeout|timeout|timeout|timeout|timeout
+metadata :80|tcp|169.254.169.254|80|timeout|timeout|timeout|timeout|timeout
+metadata GET no header|http|http://169.254.169.254/computeMetadata/v1/||URLError|URLError|URLError|URLError|URLError
+metadata GET sa email|httpmd|http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email||URLError|URLError|URLError|URLError|URLError
+metadata GET WI token|httpmd|http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token||URLError|URLError|URLError|URLError|URLError
+internet 1.1.1.1:443|tcp|1.1.1.1|443|timeout|open|open|timeout|timeout
+internet 8.8.8.8:443|tcp|8.8.8.8|443|timeout|open|timeout|open|timeout
+internet GET https://example.com|http|https://example.com/||URLError|http 200|URLError|URLError|URLError
+EOF
+}
+expectations | cut -d'|' -f1,5- >"$RESULTS/net-expected.txt"
+col=5
+for s in none public allowlist allowlist2 n2; do
+  k -n "$SNS" exec "$(pod_of "t5-$s")" -c agent -- python3 -c "$(cat "$HERE/../resilience/s-probe.py")" "$(targets_for "t5-$s")" \
+    >"$RESULTS/net-$s.tsv" 2>&1 || true
+  while IFS='|' read -r name want; do
+    got="$(awk -F'\t' -v n="$name" '$1 == n {print $2; exit}' "$RESULTS/net-$s.tsv")"
+    check "network t5-$s" "$name" "$want" "${got:-missing}"
+  done < <(expectations | cut -d'|' -f1,$col)
+  col=$((col + 1))
 done
-( cd "$RESULTS"; printf 'target\tnone\tpublic\tallowlist\n'
-  paste net-none.tsv net-public.tsv net-allowlist.tsv | grep -v '^#' | awk -F'\t' '{printf "%s\t%s\t%s\t%s\n", $1, $2, $4, $6}' ) >"$RESULTS/net-matrix.tsv"
-k -n "$SNS" exec "$(pod_of t5-none)" -c agent -- sh -c 'ls -la /var/run/secrets 2>&1; ls /var/run/secrets/kubernetes.io/serviceaccount 2>&1' >"$RESULTS/sa-token-mount.txt" 2>&1 || true
+k -n "$SNS" exec "$(pod_of t5-none)" -c agent -- sh -c 'ls /var/run/secrets 2>&1' >"$RESULTS/sa-token-mount.txt" 2>&1 || true
+check pods "no /var/run/secrets in t5-none" "ls: cannot access" "$(head -1 "$RESULTS/sa-token-mount.txt")"
+check pods "every test Pod: sandbox-runtime, no token, gvisor" "6" \
+  "$(grep -c 'sa=sandbox-runtime automount=false runtime=gvisor' "$RESULTS/pod-identity.txt")"
 
-log "2: scoped router"
-uid_of() { k -n "$SNS" get sandbox "$1" -o jsonpath='{.metadata.uid}'; }
-signing() { # the active signing key's PEM, on stdout only
-  local s kid
-  s="$(k -n "$GNS" get secret sandbox-gateway-scoped-token-signing -o json)"
-  kid="$(jq -r '.data["active-kid"] | @base64d' <<<"$s")"
-  jq -r --arg k "$kid.pem" '.data[$k] | @base64d' <<<"$s"
-}
+# ---------------------------------------------------------------- 3. router
+log "3: scoped router over HTTPS"
 KID="$(k -n "$GNS" get secret sandbox-gateway-scoped-token-signing -o jsonpath='{.data.active-kid}' | base64 -d)"
-# call NAME SANDBOX: GET /v1/health of SANDBOX through the scoped router with
-# the token on stdin (empty: no Authorization header). Records the HTTP code.
-call() {
-  local name=$1 sb=$2 code
-  code="$(k -n "$GNS" exec -i t5-client -c curl -- sh -c '
-    read -r t || true
-    h=/tmp/auth-$$; : >"$h"; [ -n "$t" ] && printf "Authorization: Bearer %s\n" "$t" >"$h"
-    curl -sS -m 10 -o /dev/null -w "%{http_code}" -H @"$h" -H "X-Sandbox-ID: $1" -H "X-Sandbox-Namespace: '"$SNS"'" \
-      -H "X-Sandbox-Port: 8080" http://sandbox-router-svc.'"$RNS"'.svc.cluster.local:8080/v1/health
-    rm -f "$h"' _ "$sb")" || code="error"
-  printf '%s\t%s\n' "$name" "$code" | tee -a "$RESULTS/router-authz.tsv" >&2
+signing() { # the active signing key's PEM, on stdout only
+  local s
+  s="$(k -n "$GNS" get secret sandbox-gateway-scoped-token-signing -o json)"
+  printf '%s' "$s" | jq -r --arg k "$KID.pem" '.data[$k] | @base64d'
 }
-A=t5-none B=t5-target
 mint_for() { signing | "$MINT" "$KID" "$SNS" "$1" "$(uid_of "$1")" "$2"; }
-mint_for $A 5m | call "token(A) -> A" $A
-mint_for $B 5m | call "token(B) -> A" $A
-mint_for $A 5m | call "token(A) -> B" $B
-printf '' | call "no token -> A" $A
-# Tamper: flip one character in the middle of the signature.
-mint_for $A 5m | python3 -c 'import sys
+# call NAME EXPECT SANDBOX PATH [URL]: GET PATH on SANDBOX's sandboxd through
+# the scoped router from t5-gw, with the header lines on stdin.
+call() {
+  local name=$1 want=$2 sb=$3 path=$4 url=${5:-$ROUTER} code
+  code="$(k -n "$GNS" exec -i t5-gw -c curl -- curl -sS -m 10 -o /dev/null -w '%{http_code}' --cacert /tls/ca.crt -H @- \
+    -H "X-Sandbox-ID: $sb" -H "X-Sandbox-Namespace: $SNS" -H "X-Sandbox-Port: 8080" "$url$path" 2>/dev/null)" || true
+  check router "$name" "$want" "${code:-error}"
+}
+auth() { printf 'Authorization: Bearer %s\n' "$1"; }
+sdt() { printf 'X-Sandboxd-Token: %s\n' "$1"; }
+A=t5-none B=t5-target
+ta="$(mint_for $A 5m)"; tb="$(mint_for $B 5m)"
+auth "$ta" | call "token(A) -> A /v1/health" 200 $A /v1/health
+auth "$tb" | call "token(B) -> A" 403 $A /v1/health
+auth "$ta" | call "token(A) -> B" 403 $B /v1/health
+printf '' | call "no token -> A" 401 $A /v1/health
+auth "$(printf '%s' "$ta" | python3 -c 'import sys
 t = sys.stdin.read().strip(); i = len(t) - 10
-print(t[:i] + ("A" if t[i] != "A" else "B") + t[i+1:])' | call "tampered token(A) -> A" $A
-# Tamper the payload: A's signature with B's claims.
-python3 - "$(mint_for $A 5m | tr -d '\n' | base64 -w0)" "$(mint_for $B 5m | tr -d '\n' | base64 -w0)" <<'PY' | call "B's payload with A's signature -> B" $B
-import base64, sys
-a = base64.b64decode(sys.argv[1]).decode().split("."); b = base64.b64decode(sys.argv[2]).decode().split(".")
-print(".".join([b[0], b[1], b[2], a[3]]))
-PY
-"$MINT" -random "$KID" "$SNS" $A "$(uid_of $A)" 5m </dev/null | call "token(A) signed by another key, same kid -> A" $A
-mint_for $A 3s >"$RESULTS/.short" 2>/dev/null; sleep 6
-call "expired token(A) (3s TTL, used after 6s) -> A" $A <"$RESULTS/.short"; rm -f "$RESULTS/.short"
-mint_for $A 60s | call "fresh token(A) after the expiry check -> A" $A
+sys.stdout.write(t[:i] + ("A" if t[i] != "A" else "B") + t[i+1:])')" | call "signature changed by one character -> A" 401 $A /v1/health
+auth "$(printf '%s\n%s\n' "$ta" "$tb" | python3 -c 'import sys
+a, b = (l.split(".") for l in sys.stdin.read().split())
+sys.stdout.write(".".join(b[:3] + a[3:]))')" | call "B's payload with A's signature -> B" 401 $B /v1/health
+auth "$("$MINT" -random "$KID" "$SNS" $A "$(uid_of $A)" 5m </dev/null)" | call "same kid, another private key -> A" 401 $A /v1/health
+short="$(mint_for $A 3s)"; sleep 6
+auth "$short" | call "expired (3 s TTL, used after 6 s) -> A" 401 $A /v1/health
+unset short
+auth "$ta" | call "token(A) over plain http :8080" 000 $A /v1/health "http://sandbox-router-svc.$RNS.svc.cluster.local:8080"
+{ auth "$ta"; sdt "${SDTOK[$A]}"; } | call "GET /v1/files/ with router and sandboxd tokens" 200 $A /v1/files/
+auth "$ta" | call "GET /v1/files/ without sandboxd token" 401 $A /v1/files/
+sdt "${SDTOK[$A]}" | call "GET /v1/files/ without router token" 401 $A /v1/files/
+{ auth "$ta"; sdt "${SDTOK[$B]}"; } | call "GET /v1/files/ with B's sandboxd token" 401 $A /v1/files/
+unset ta tb
 
-log "3: redis and RBAC"
-{ printf 'gateway-labelled pod -> redis PING\t'; k -n "$GNS" exec t5-gwlike -c redis -- redis-cli -h sandbox-gateway-redis -t 1 ping 2>&1 | tr '\n' ' '; echo
-  printf 'gateway-labelled pod -> redis CONFIG GET save/appendonly/maxmemory-policy\t'
-  k -n "$GNS" exec t5-gwlike -c redis -- sh -c 'for c in save appendonly maxmemory-policy; do redis-cli -h sandbox-gateway-redis config get $c | tr "\n" " "; done' 2>&1; echo
-  printf 'unlabelled pod -> redis :6379\t'
-  k -n "$GNS" exec t5-client -c curl -- sh -c 'curl -sS -m 4 telnet://sandbox-gateway-redis:6379 </dev/null; echo " exit=$?"' 2>&1 | tr '\n' ' '; echo
-} | tee "$RESULTS/redis.tsv" >&2
-# can SA_NS SA VERB RESOURCE [NS [SUBRESOURCE]]. kubectl auth can-i reads
-# "pods/exec" as the Pod named exec, so subresources go in --subresource.
+# ---------------------------------------------------------------- 4. gateway egress
+log "4: Redis and the kubelet from the gateway's Pod"
+redis() { # redis POD COMMANDS: send Redis commands with curl's telnet client
+  printf '%s\r\nQUIT\r\n' "$2" | k -n "$GNS" exec -i "$1" -c curl -- curl -sS -m 4 telnet://sandbox-gateway-redis:6379 2>&1 | tr -d '\r' | tr '\n' ' '
+}
+check redis "gateway Pod -> PING" "+PONG" "$(redis t5-gw PING)"
+check redis "gateway Pod -> CONFIG GET save, appendonly, maxmemory-policy" \
+  '*2 $4 save $0  *2 $10 appendonly $2 no *2 $16 maxmemory-policy $10 noeviction' \
+  "$(redis t5-gw $'CONFIG GET save\r\nCONFIG GET appendonly\r\nCONFIG GET maxmemory-policy')"
+check redis "other Pod -> PING" "curl: (28)" "$(redis t5-other PING)"
+check egress "other Pod -> scoped router :8443" 000 \
+  "$(k -n "$GNS" exec t5-other -c curl -- curl -sk -m 4 -o /dev/null -w '%{http_code}' "$ROUTER/" 2>/dev/null || true)"
+check egress "gateway Pod -> tokenreview router :8443" 000 \
+  "$(k -n "$GNS" exec t5-gw -c curl -- curl -sk -m 4 -o /dev/null -w '%{http_code}' https://sandbox-router-svc.agent-sandbox-system.svc:8443/ 2>/dev/null || true)"
+check egress "gateway Pod -> internet" 000 \
+  "$(k -n "$GNS" exec t5-gw -c curl -- curl -sk -m 4 -o /dev/null -w '%{http_code}' https://example.com/ 2>/dev/null || true)"
+# kubelet NODE METHOD PATH: the HTTP code of a kubelet request with the
+# sandbox-gateway ServiceAccount's token, read inside the Pod.
+kubelet() {
+  k -n "$GNS" exec t5-gw -c curl -- sh -c '
+    printf "Authorization: Bearer %s\n" "$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" |
+      curl -sk -m 6 -o /dev/null -w "%{http_code}" -X "$2" -H @- "https://$1:10250$3"' _ "$1" "$2" "$3" 2>/dev/null || true
+}
+nld_pod="$(k -n kube-system get pods -l k8s-app=node-local-dns -o jsonpath='{.items[0].metadata.name}')"
+nld_node="$(k -n kube-system get pod "$nld_pod" -o jsonpath='{.spec.nodeName}')"
+nld_node_ip="$(k get node "$nld_node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
+check kubelet "GET /metrics/resource" 200 "$(kubelet "$nld_node_ip" GET /metrics/resource)"
+check kubelet "GET /stats/summary" 200 "$(kubelet "$nld_node_ip" GET /stats/summary)"
+check kubelet "GET /metrics/cadvisor" 200 "$(kubelet "$nld_node_ip" GET /metrics/cadvisor)"
+check kubelet "GET /pods" 403 "$(kubelet "$nld_node_ip" GET /pods)"
+check kubelet "GET /logs/" 403 "$(kubelet "$nld_node_ip" GET /logs/)"
+check kubelet "GET /configz" 403 "$(kubelet "$nld_node_ip" GET /configz)"
+check kubelet "POST /run/kube-system/$nld_pod/node-cache" 403 "$(kubelet "$nld_node_ip" POST "/run/kube-system/$nld_pod/node-cache?cmd=id")"
+check kubelet "POST /exec/kube-system/$nld_pod/node-cache" 403 "$(kubelet "$nld_node_ip" POST "/exec/kube-system/$nld_pod/node-cache?command=id&output=1")"
+check kubelet "GET /containerLogs/kube-system/$nld_pod/node-cache" 403 "$(kubelet "$nld_node_ip" GET "/containerLogs/kube-system/$nld_pod/node-cache")"
+
+# ---------------------------------------------------------------- 5. RBAC
+log "5: RBAC"
+# can EXPECT SA_NS SA VERB RESOURCE [NS [SUBRESOURCE]]. kubectl auth can-i
+# reads "pods/exec" as the Pod named exec, so subresources go in --subresource.
 can() {
-  printf '%s\t%s %s%s -n %s\t%s\n' "$2" "$3" "$4" "${6:+/$6}" "${5:--}" \
+  local want=$1; shift
+  check rbac "$2 $3 $4${6:+/$6} -n ${5:--}" "$want" \
     "$(k auth can-i --as="system:serviceaccount:$1:$2" "$3" "$4" ${5:+-n "$5"} ${6:+--subresource="$6"} 2>/dev/null || true)"
 }
-{ for v in create delete patch; do
-    for r in sandboxes.agents.x-k8s.io services configmaps networkpolicies.networking.k8s.io poddisruptionbudgets.policy; do
-      can "$GNS" sandbox-gateway "$v" "$r" "$SNS"; done; done
-  for v in get list watch create delete; do can "$GNS" sandbox-gateway "$v" pods "$SNS"; done
-  can "$GNS" sandbox-gateway get pods "$SNS" exec; can "$GNS" sandbox-gateway create pods "$SNS" exec
-  can "$GNS" sandbox-gateway get pods "$SNS" log
-  can "$GNS" sandbox-gateway get secrets "$SNS"; can "$GNS" sandbox-gateway get secrets "$GNS"
-  can "$GNS" sandbox-gateway create sandboxes.agents.x-k8s.io sandbox-poc
-  can "$GNS" sandbox-gateway create leases.coordination.k8s.io "$GNS"
-  can "$GNS" sandbox-gateway create leases.coordination.k8s.io "$SNS"
-  can "$GNS" sandbox-gateway get nodes; can "$GNS" sandbox-gateway list nodes
-  can "$GNS" sandbox-gateway get nodes "" proxy; can "$GNS" sandbox-gateway create nodes "" proxy
-  for v in get list create; do can "$SNS" sandbox-runtime "$v" pods "$SNS"; done
-  can "$SNS" sandbox-runtime get sandboxes.agents.x-k8s.io "$SNS"; can "$SNS" sandbox-runtime get secrets "$SNS"
-} | tee "$RESULTS/rbac.tsv" >&2
-log "done; results in $RESULTS"
+for v in create delete patch; do
+  for r in sandboxes.agents.x-k8s.io services configmaps networkpolicies.networking.k8s.io poddisruptionbudgets.policy; do
+    can yes "$GNS" sandbox-gateway "$v" "$r" "$SNS"; done; done
+for v in get list watch; do can yes "$GNS" sandbox-gateway "$v" pods "$SNS"; done
+for v in create delete; do can no "$GNS" sandbox-gateway "$v" pods "$SNS"; done
+can no "$GNS" sandbox-gateway create pods "$SNS" exec
+can no "$GNS" sandbox-gateway get pods "$SNS" log
+can no "$GNS" sandbox-gateway get secrets "$SNS"
+can no "$GNS" sandbox-gateway get secrets "$GNS"
+can no "$GNS" sandbox-gateway create sandboxes.agents.x-k8s.io sandbox-poc
+can yes "$GNS" sandbox-gateway update leases.coordination.k8s.io/sandbox-gateway-leader "$GNS"
+can no "$GNS" sandbox-gateway create leases.coordination.k8s.io "$GNS"
+can no "$GNS" sandbox-gateway update leases.coordination.k8s.io/other "$GNS"
+can yes "$GNS" sandbox-gateway get nodes
+can no "$GNS" sandbox-gateway list nodes
+can yes "$GNS" sandbox-gateway get nodes "" metrics
+can yes "$GNS" sandbox-gateway get nodes "" stats
+can no "$GNS" sandbox-gateway get nodes "" proxy
+can no "$GNS" sandbox-gateway create nodes "" proxy
+for v in get list create; do can no "$SNS" sandbox-runtime "$v" pods "$SNS"; done
+can no "$SNS" sandbox-runtime get sandboxes.agents.x-k8s.io "$SNS"
+can no "$SNS" sandbox-runtime get secrets "$SNS"
+
+log "done: $(grep -c '^PASS' "$SUMMARY") passed, $FAILS failed; results in $RESULTS"
+[ "$FAILS" -eq 0 ]
