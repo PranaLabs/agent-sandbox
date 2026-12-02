@@ -159,6 +159,15 @@ what the deployed stack supports before gateway work: NFS under gVisor,
 multi-container Sandboxes, per-sandbox NetworkPolicies, and other limits.
 [`tests/m0/REPORT.md`](tests/m0/REPORT.md) (in Chinese) has the results.
 
+## Harbor end-to-end runs
+
+[`tests/harbor-e2e/`](tests/harbor-e2e/) runs Harbor's `oracle` agent on all
+89 Terminal-Bench 2.0 tasks through the upstream Harbor integration
+(`clients/integrations/harbor`, main), under gVisor on pool `gvisor`.
+[`tests/harbor-e2e/REPORT.md`](tests/harbor-e2e/REPORT.md) (in Chinese) has
+the results, every failure's class, and the configuration the integration
+needs on this cluster.
+
 ## Teardown
 
 Reverse order, while the cluster still exists:

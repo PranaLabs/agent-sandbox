@@ -1,0 +1,22 @@
+# Lets every pod in harbor-poc reach NodeLocal DNSCache on port 53.
+#
+# The integration's `network=dns-public` egress rule allows DNS only to pods
+# labelled k8s-app=kube-dns. This cluster runs NodeLocal DNSCache, so a pod's
+# DNS queries to 10.88.0.10 are answered by the node-local-dns pod on its node
+# (k8s-app=node-local-dns), and the rule drops them: the first smoke run failed
+# every verifier with "Temporary failure resolving 'archive.ubuntu.com'".
+# NetworkPolicies add up, so this policy restores DNS without changing the
+# integration or the controller. M0's C1 policies use the same selector.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: harbor-poc-allow-node-local-dns
+  namespace: harbor-poc
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchExpressions: [{key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}]}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]

@@ -1,0 +1,55 @@
+# Namespace and least-privilege RBAC for Harbor trials on the PoC.
+#
+# Copied from upstream examples/harbor-terminal-bench/deploy/{namespace,rbac}.yaml
+# (main at 60c2c9dc; the integration is not in the v1.0.12 tag), with the
+# namespace renamed to harbor-poc. Instead of binding the Role to a person,
+# setup.sh binds it to ServiceAccount harbor-runner and checks it with
+# impersonation (the DNS endpoint does not accept SA tokens).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: harbor-poc
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: baseline
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: harbor-runner
+  namespace: harbor-poc
+rules:
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims", "sandboxtemplates", "sandboxwarmpools"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  # The integration opens the exec websocket with a GET (connect_get_...), so
+  # "get" is required; "create" covers kubectl exec for debugging.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: harbor-runner
+  namespace: harbor-poc
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: harbor-runner
+  namespace: harbor-poc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: harbor-runner
+subjects:
+  - kind: ServiceAccount
+    name: harbor-runner
+    namespace: harbor-poc
