@@ -68,7 +68,7 @@ mkdir -p "$RESULTS"
 SUMMARY="$RESULTS/summary.tsv"
 : >"$SUMMARY"
 # The number of checks with an expectation. Update it when checks are added.
-EXPECTED_CHECKS=406
+EXPECTED_CHECKS=414
 
 cleanup() {
   log "cleanup"
@@ -99,11 +99,11 @@ sandbox_json() {
   jq -n --arg name "$name" --arg ns "$SNS" --arg net "$net" --arg project "$project" --arg networks "$networks" \
     --arg sbd "$SANDBOXD_IMAGE" --arg py "$PYTHON_IMAGE" --arg hash "$hash" '
   {apiVersion: "agents.x-k8s.io/v1beta1", kind: "Sandbox",
-   metadata: {name: $name, namespace: $ns, labels: {"gw.pranalab.ai/dev": "t5", "gw.pranalab.ai/net": $net,
+   metadata: {name: $name, namespace: $ns, labels: {"gw.pranalab.ai/dev": "t5", "app.kubernetes.io/managed-by": "sandbox-gateway", "gw.pranalab.ai/net": $net,
      "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name, "gw.pranalab.ai/incarnation": ("i-" + $name),
      "gw.pranalab.ai/trial": ("tr-" + $name)}},
    spec: {podTemplate: {
-     metadata: {labels: ({"gw.pranalab.ai/dev": "t5", "gw.pranalab.ai/net": $net,
+     metadata: {labels: ({"gw.pranalab.ai/dev": "t5", "app.kubernetes.io/managed-by": "sandbox-gateway", "gw.pranalab.ai/net": $net,
        "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name, "gw.pranalab.ai/incarnation": ("i-" + $name),
        "gw.pranalab.ai/trial": ("tr-" + $name)}
        + ([$networks | split(" ")[] | select(. != "") | {key: ("gw.pranalab.ai/cnet-" + .), value: "1"}] | from_entries))},
@@ -244,6 +244,10 @@ sb_try "no incarnation label" "$SBD" 'del(.spec.podTemplate.metadata.labels["gw.
 sb_try "top-level project differs from podTemplate" "$SBD" '.metadata.labels["gw.pranalab.ai/project"] = "t5b"'
 sb_try "top-level incarnation missing" "$SBD" 'del(.metadata.labels["gw.pranalab.ai/incarnation"])'
 sb_try "top-level trial differs" "$SBD" '.metadata.labels["gw.pranalab.ai/trial"] = "tr-other"'
+sb_try "no managed-by label on the Sandbox" "$SBD" 'del(.metadata.labels["app.kubernetes.io/managed-by"])'
+sb_try "no managed-by label on the podTemplate" "$SBD" 'del(.spec.podTemplate.metadata.labels["app.kubernetes.io/managed-by"])'
+sb_try "managed-by another manager on both" "$SBD" \
+  '.metadata.labels["app.kubernetes.io/managed-by"] = "helm" | .spec.podTemplate.metadata.labels["app.kubernetes.io/managed-by"] = "helm"'
 # Pods: the gateway may not create them at all; the Pod policy covers the
 # controller and administrators.
 jq '{apiVersion: "v1", kind: "Pod", metadata: {name: "t5-admission-pod", namespace: .metadata.namespace,
@@ -419,6 +423,18 @@ try "sandbox: leave Compose network n1" "$SBD" kg -n "$SNS" patch sandbox t5-non
   -p '[{"op": "remove", "path": "/spec/podTemplate/metadata/labels/gw.pranalab.ai~1cnet-n1"}]'
 try "sandbox: change net mode on both label sets" allowed kg -n "$SNS" patch sandbox t5-none --type merge \
   -p '{"metadata": {"labels": {"gw.pranalab.ai/net": "public"}}, "spec": {"podTemplate": {"metadata": {"labels": {"gw.pranalab.ai/net": "public"}}}}}'
+try "sandbox: remove managed-by from the Sandbox" "$SBD" kg -n "$SNS" patch sandbox t5-none --type json \
+  -p '[{"op": "remove", "path": "/metadata/labels/app.kubernetes.io~1managed-by"}]'
+try "sandbox: remove managed-by from the podTemplate" "$SBD" kg -n "$SNS" patch sandbox t5-none --type json \
+  -p '[{"op": "remove", "path": "/spec/podTemplate/metadata/labels/app.kubernetes.io~1managed-by"}]'
+# A controller's status annotation on a gateway Service (written here by an
+# administrator, as a controller would): the gateway may change its own
+# annotations around it but may not remove it.
+k -n "$SNS" annotate service svc-t5-public example.com/controller-status=synced >/dev/null
+try "service: update own annotation, controller annotation kept" allowed kg -n "$SNS" annotate service svc-t5-public gw.pranalab.ai/service=web --overwrite
+try "service: remove a controller annotation" "$SVC" kg -n "$SNS" annotate service svc-t5-public example.com/controller-status-
+try "service: replace all annotations" "$SVC" kg -n "$SNS" patch service svc-t5-public --type json \
+  -p '[{"op": "replace", "path": "/metadata/annotations", "value": {"gw.pranalab.ai/service": "web"}}]'
 
 # t5-gw is labelled and authenticated like the gateway: the gateway's
 # NetworkPolicy applies, and it holds the sandbox-gateway token and the

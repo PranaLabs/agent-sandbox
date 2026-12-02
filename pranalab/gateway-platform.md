@@ -1,6 +1,6 @@
 # 沙箱网关平台（M1 T5）
 
-2026-12-02 部署在 PoC 集群 `agent-sandbox`（项目 `pranalab-dev-agent-sandbox`）上。同日经过两轮独立评审（Codex）修订：第一轮评审 `9bf0803d`，11 条意见；第二轮评审 `b9b6e698`，A–G 7 条意见和“PoC 上现在就修”的清单；之后按协调者的决定把 NFS 规则改为 Harbor 的目录布局；第三轮评审 `f5b51189` 的配额、Service annotation 和生命周期身份 label 意见，以及 ADR 0009 的 sandboxd 端口和按服务的 Compose 入站策略，也已改完。目的是给 sandbox-gateway 准备好它在集群里需要的东西：命名空间、`sandbox-gw` 的基线 NetworkPolicy、准入限制、调度和资源上限、scoped-token router、Redis、RBAC 和密钥。依据是 sandbox-gateway 的 `docs/design.md` 第 2、5.2、5.3、5.8、5.9 节和 ADR 0005。
+2026-12-02 部署在 PoC 集群 `agent-sandbox`（项目 `pranalab-dev-agent-sandbox`）上。同日经过两轮独立评审（Codex）修订：第一轮评审 `9bf0803d`，11 条意见；第二轮评审 `b9b6e698`，A–G 7 条意见和“PoC 上现在就修”的清单；之后按协调者的决定把 NFS 规则改为 Harbor 的目录布局；第三轮评审 `f5b51189` 的配额、Service annotation 和生命周期身份 label 意见，以及 ADR 0009 的 sandboxd 端口和按服务的 Compose 入站策略，也已改完；第四轮评审 `497308a9` 要求 `app.kubernetes.io/managed-by` 也作为身份 label、Service 更新不能删除控制器的 annotation，也已改完。目的是给 sandbox-gateway 准备好它在集群里需要的东西：命名空间、`sandbox-gw` 的基线 NetworkPolicy、准入限制、调度和资源上限、scoped-token router、Redis、RBAC 和密钥。依据是 sandbox-gateway 的 `docs/design.md` 第 2、5.2、5.3、5.8、5.9 节和 ADR 0005。
 
 已有的 `sandbox-router` release、controller 和 `sandbox-poc` 都没有改动（见“验证”）。
 
@@ -39,6 +39,7 @@ poc_check() { [ "$(kubectl config current-context)" = "$CTX" ] || { echo "当前
 
 | Label | 含义 |
 | --- | --- |
+| `app.kubernetes.io/managed-by` | 必须是 `sandbox-gateway`（两处一致，不可改）。网关的 watch 按它选择对象，少了它对象就从网关的视野里消失 |
 | `gw.pranalab.ai/project` | Harbor 的 project（必填，两处一致，不可改） |
 | `gw.pranalab.ai/sandbox` | 等于 Sandbox 的名字（必填，两处一致，不可改） |
 | `gw.pranalab.ai/incarnation` | project 的这一次创建（必填，两处一致，不可改） |
@@ -116,10 +117,10 @@ RBAC 允许网关在 `sandbox-gw` 写 Sandbox、Service、ConfigMap、PDB 和 Ne
 
 | 策略 | 作用对象 | 要求 |
 | --- | --- | --- |
-| `gw-sandbox-shape` | 网关 SA 创建或更新的 Sandbox | 下面的 Pod 形状；`volumeClaimTemplates` 为空；`podTemplate` 上 `project`、`incarnation`、`sandbox`（等于 Sandbox 名）、`net`（`none`/`public`/`allowlist`）必须存在；`project`、`sandbox`、`incarnation`、`trial` 在 Sandbox 和 `podTemplate` 上必须一致，两处都不能修改或删除；`cnet-*` 成员关系不能改；`net` 可以改 |
+| `gw-sandbox-shape` | 网关 SA 创建或更新的 Sandbox | 下面的 Pod 形状；`volumeClaimTemplates` 为空；`podTemplate` 上 `app.kubernetes.io/managed-by=sandbox-gateway`、`project`、`incarnation`、`sandbox`（等于 Sandbox 名）、`net`（`none`/`public`/`allowlist`）必须存在；`managed-by`、`project`、`sandbox`、`incarnation`、`trial` 在 Sandbox 和 `podTemplate` 上必须一致，两处都不能修改或删除；`cnet-*` 成员关系不能改；`net` 可以改 |
 | `gw-pod-shape` | `sandbox-gw` 里任何人创建的 Pod | 下面的 Pod 形状（Pod 由 controller 创建，所以不管 Sandbox 是谁写的都会被拦下） |
 | `gw-ownership` | 网关 SA 对 Service、ConfigMap、PDB、NetworkPolicy 的创建、更新、删除 | 新对象必须带 `gw.pranalab.ai/owner=gateway` 和 `app.kubernetes.io/managed-by=sandbox-gateway`；只能更新或删除**原来就带这两个 label** 的对象，所以平台的策略、`kube-root-ca.crt` 和其他管理者的对象都碰不了；不能创建名为 `kube-root-ca.crt` 的对象 |
-| `gw-service-shape` | 网关 SA 创建或更新的 Service | 只能是 ClusterIP（含 headless）；不能有 `externalIPs`、`externalName`、`nodePort`、`loadBalancerIP`、`loadBalancerClass`、`loadBalancerSourceRanges`；`selector` 必须含非空的 `gw.pranalab.ai/project` 和 `gw.pranalab.ai/sandbox`（一个 Service 对应一个 Compose 服务）；annotation 只能是 `gw.pranalab.ai/*`、GKE 默认的 `cloud.google.com/neg: {"ingress":true}`，以及更新时保持不变的控制器写入的 annotation。`cloud.google.com/neg` 的 `exposed_ports` 会给 ClusterIP Service 也建独立的 NEG（云上资源），所以被拒绝 |
+| `gw-service-shape` | 网关 SA 创建或更新的 Service | 只能是 ClusterIP（含 headless）；不能有 `externalIPs`、`externalName`、`nodePort`、`loadBalancerIP`、`loadBalancerClass`、`loadBalancerSourceRanges`；`selector` 必须含非空的 `gw.pranalab.ai/project` 和 `gw.pranalab.ai/sandbox`（一个 Service 对应一个 Compose 服务）；annotation 只能是 `gw.pranalab.ai/*`、GKE 默认的 `cloud.google.com/neg: {"ingress":true}`，以及控制器写入的 annotation；更新时网关不能删除或修改原来就有、不是 `gw.pranalab.ai/*` 的 annotation（比如 `cloud.google.com/neg-status`），以免整体替换 annotation 时抹掉控制器的状态。`cloud.google.com/neg` 的 `exposed_ports` 会给 ClusterIP Service 也建独立的 NEG（云上资源），所以被拒绝 |
 | `gw-pdb-shape` | 网关 SA 创建或更新的 PDB | `selector.matchLabels` 必须含非空的 `gw.pranalab.ai/project` 和 `gw.pranalab.ai/incarnation`，即一个 project 的一次创建（设计里每个 trial 一个 PDB） |
 | `gw-networkpolicy` | 网关 SA 创建或更新、带网关 label 的 NetworkPolicy | 上节的 `allowlist`、`compose` 两种形状；`policy-kind` 不可改；每条规则写明 peer 和数字端口 |
 
@@ -270,9 +271,9 @@ poc_check && helmfile -l group=gateway-platform sync
 
 ## 验证
 
-脚本是 [`tests/gateway-platform/verify.sh`](tests/gateway-platform/verify.sh)。每项检查都写了期望值，结果写进 `summary.tsv`，每行是 `PASS`、`FAIL` 或 `SKIP`（没有期望值，即沙箱探测自己）。脚本的退出码**只由这个文件决定**：有任何 `FAIL`，或者 `PASS` 加 `FAIL` 的行数不等于脚本里写的 `EXPECTED_CHECKS`（406），就以非零退出。期望被准入拒绝的请求，必须在错误信息里匹配到对应策略的名字（或 RBAC 的 `is forbidden: User`），其他错误（服务器不可达、对象格式错）都算失败。
+脚本是 [`tests/gateway-platform/verify.sh`](tests/gateway-platform/verify.sh)。每项检查都写了期望值，结果写进 `summary.tsv`，每行是 `PASS`、`FAIL` 或 `SKIP`（没有期望值，即沙箱探测自己）。脚本的退出码**只由这个文件决定**：有任何 `FAIL`，或者 `PASS` 加 `FAIL` 的行数不等于脚本里写的 `EXPECTED_CHECKS`（414），就以非零退出。期望被准入拒绝的请求，必须在错误信息里匹配到对应策略的名字（或 RBAC 的 `is forbidden: User`），其他错误（服务器不可达、对象格式错）都算失败。
 
-本次结果：`tests/gateway-platform/results/verify-20261202t135357/summary.tsv`（不提交），**406 项全部通过，7 项 SKIP，退出码 0**，`summary.tsv` 里每行都是一条完整记录。
+本次结果：`tests/gateway-platform/results/verify-20261202t141828/summary.tsv`（不提交），**414 项全部通过，7 项 SKIP，退出码 0**，`summary.tsv` 里每行都是一条完整记录。
 
 - 网关的对象（Sandbox、Service、NetworkPolicy）都用 `kubectl --as=system:serviceaccount:sandbox-gateway-system:sandbox-gateway` 创建，所以准入限制对它们生效。
 - token 由 [`tests/gateway-platform/mint`](tests/gateway-platform/mint/main.go) 签发：在 v1.0.12 源码树里编译，调用上游的 `authz.MintScopedTokenV2Sandbox`。私钥通过管道从 Secret 读入；token 和 sandboxd token 只在 shell 变量和管道里，以 header 行的形式经 stdin 交给客户端 Pod 里的 `curl -H @-`，不写文件，不进任何进程的参数。
@@ -299,9 +300,9 @@ sandboxd 都在 48080、48090 上（ADR 0009），沙箱用 scale 测试的参�
 | Sandbox：runtimeClass runc 或不写；SA `default`；`automountServiceAccountToken` true 或不写；`hostNetwork`/`hostPID`/`hostIPC`；`nodeName`；不写 `priorityClassName`；`system-node-critical`；`preemptionPolicy: PreemptLowerPriority`；`priority: 1000`；`hostPath`、`secret`、projected SA token、PVC 卷 | 被 `gw-sandbox-shape` 拒绝 | 一致 |
 | Sandbox 的 NFS：其他服务器；导出根 `/sandbox`；`/sandbox/harbor`；`/sandbox/harbor/`；`/sandbox/harborx/a`；`/sandbox/other/x`；含 `..`；含 `//`；含 `/./`；以 `/.` 结尾；以 `/` 结尾 | 被 `gw-sandbox-shape` 拒绝 | 一致 |
 | Sandbox 的容器：privileged 容器或 initContainer；加 `NET_ADMIN`；`secretKeyRef`；`envFrom` 的 `secretRef`；`hostPort`；liveness `httpGet.host`、readiness `tcpSocket.host`、initContainer 的 startup `httpGet.host`（元数据服务）、`postStart`/`preStop` 的 `httpGet.host`；`volumeClaimTemplates` | 被 `gw-sandbox-shape` 拒绝 | 一致 |
-| Sandbox 的 label：没有 project；sandbox label 不等于名字；没有 net；net 为 `open`；没有 incarnation；顶层 project 和 `podTemplate` 不一致；顶层缺 incarnation；顶层 trial 不一致 | 被 `gw-sandbox-shape` 拒绝 | 一致 |
+| Sandbox 的 label：没有 project；sandbox label 不等于名字；没有 net；net 为 `open`；没有 incarnation；顶层 project 和 `podTemplate` 不一致；顶层缺 incarnation；顶层 trial 不一致；Sandbox 或 `podTemplate` 缺 `managed-by`；两处的 `managed-by` 都是 `helm` | 被 `gw-sandbox-shape` 拒绝 | 一致 |
 | 对已存在的 `t5-none`：只改 `podTemplate` 的 net、在两处同时改 net | 允许 | 允许 |
-| 对已存在的 `t5-none`：改 `podTemplate` 的 project；删 trial；改 sandbox label；**只改顶层 project**；两处同时改 incarnation；只改 `podTemplate` 的 incarnation；删顶层 incarnation；加入 Compose network n2；退出 n1 | 被 `gw-sandbox-shape` 拒绝 | 一致 |
+| 对已存在的 `t5-none`：改 `podTemplate` 的 project；删 trial；改 sandbox label；**只改顶层 project**；两处同时改 incarnation；只改 `podTemplate` 的 incarnation；删顶层 incarnation；加入 Compose network n2；退出 n1；从 Sandbox 删 `managed-by`；从 `podTemplate` 删 `managed-by` | 被 `gw-sandbox-shape` 拒绝 | 一致 |
 | 网关直接建 Pod | RBAC 拒绝 | 一致 |
 | 管理员在 `sandbox-gw` 建合规 Pod；带 `/sandbox/harbor/job1/trial1/agent` NFS 的 Pod | 允许 | 允许 |
 | 管理员建 Pod：不写 runtimeClass / SA `default` / `secret` 卷 / 不写 PriorityClass / NFS 导出根 / 带 host 的探针 | 被 `gw-pod-shape` 拒绝 | 一致 |
@@ -315,6 +316,7 @@ sandboxd 都在 48080、48090 上（ADR 0009），沙箱用 scale 测试的参�
 | Service：NodePort；LoadBalancer；ExternalName；选择器没有 project；没有选择器；选择整个 project；独立 NEG 的 `cloud.google.com/neg: {"exposed_ports": …}`；其他云 annotation（`cloud.google.com/backend-config`） | 被 `gw-service-shape` 拒绝 | 一致 |
 | Service：`externalIPs` | 拒绝 | 被 GKE 的 DenyServiceExternalIPs 先拦下（`gw-service-shape` 也会拒绝） |
 | Service 不带网关 label | 被 `gw-ownership` 拒绝 | 一致 |
+| 已有的 `svc-t5-public` 带一个控制器 annotation（管理员模拟写入）：网关改自己的 annotation / 删掉控制器 annotation / 把 annotation 整体替换成只有自己的 | 允许 / 被 `gw-service-shape` 拒绝 / 被 `gw-service-shape` 拒绝 | 一致 |
 | ConfigMap：带网关 label / 不带 / 创建、更新、删除 `kube-root-ca.crt` | 允许 / 其余被 `gw-ownership` 拒绝 | 一致 |
 | PDB：选一个 project 的一次 incarnation / 整个 project / 空选择器 / 选择器没有 project / `project Exists`（所有 project） | 允许 / 其余被 `gw-pdb-shape` 拒绝 | 一致 |
 

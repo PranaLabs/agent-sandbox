@@ -118,9 +118,11 @@ spec:
       expression: "request.operation == 'UPDATE' && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
     # The labels the gateway uses to find a sandbox, its project's members
     # and its Pods: on the Sandbox (teardown lists Sandboxes by them) and on
-    # the podTemplate (the Pod, NetworkPolicies, Services and PDBs).
+    # the podTemplate (the Pod, NetworkPolicies, Services and PDBs). The
+    # gateway's watches select on app.kubernetes.io/managed-by, so an object
+    # without it would be invisible to the gateway.
     - name: identity
-      expression: "['gw.pranalab.ai/project', 'gw.pranalab.ai/sandbox', 'gw.pranalab.ai/incarnation', 'gw.pranalab.ai/trial']"
+      expression: "['app.kubernetes.io/managed-by', 'gw.pranalab.ai/project', 'gw.pranalab.ai/sandbox', 'gw.pranalab.ai/incarnation', 'gw.pranalab.ai/trial']"
     - name: cnet
       expression: "variables.labels.filter(k, k.startsWith('gw.pranalab.ai/cnet-'))"
     - name: oldCnet
@@ -131,13 +133,14 @@ spec:
       message: "volumeClaimTemplates are not allowed"
     - expression: >-
         ['gw.pranalab.ai/project', 'gw.pranalab.ai/incarnation'].all(k, k in variables.labels && variables.labels[k] != '') &&
+        'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'sandbox-gateway' &&
         'gw.pranalab.ai/sandbox' in variables.labels && variables.labels['gw.pranalab.ai/sandbox'] == object.metadata.name &&
         'gw.pranalab.ai/net' in variables.labels && variables.labels['gw.pranalab.ai/net'] in ['none', 'public', 'allowlist']
-      message: "podTemplate labels must set gw.pranalab.ai/project, gw.pranalab.ai/incarnation, gw.pranalab.ai/sandbox (the Sandbox's name) and gw.pranalab.ai/net (none, public or allowlist)"
+      message: "podTemplate labels must set app.kubernetes.io/managed-by=sandbox-gateway, gw.pranalab.ai/project, gw.pranalab.ai/incarnation, gw.pranalab.ai/sandbox (the Sandbox's name) and gw.pranalab.ai/net (none, public or allowlist)"
     - expression: >-
         variables.identity.all(k, (k in variables.top) == (k in variables.labels) &&
           (!(k in variables.labels) || variables.top[k] == variables.labels[k]))
-      message: "the Sandbox's labels and its podTemplate labels must agree on gw.pranalab.ai/project, sandbox, incarnation and trial"
+      message: "the Sandbox's labels and its podTemplate labels must agree on app.kubernetes.io/managed-by and gw.pranalab.ai/project, sandbox, incarnation and trial"
     - expression: >-
         request.operation == 'CREATE' ||
         variables.identity.all(k,
@@ -145,7 +148,7 @@ spec:
           (!(k in variables.labels) || variables.labels[k] == variables.oldLabels[k]) &&
           (k in variables.top) == (k in variables.oldTop) &&
           (!(k in variables.top) || variables.top[k] == variables.oldTop[k]))
-      message: "gw.pranalab.ai/project, sandbox, incarnation and trial cannot change on the Sandbox or its podTemplate; gw.pranalab.ai/net can"
+      message: "app.kubernetes.io/managed-by and gw.pranalab.ai/project, sandbox, incarnation and trial cannot change on the Sandbox or its podTemplate; gw.pranalab.ai/net can"
     - expression: >-
         request.operation == 'CREATE' ||
         (size(variables.cnet) == size(variables.oldCnet) &&
@@ -291,6 +294,15 @@ spec:
           (k != 'cloud.google.com/neg' && request.operation == 'UPDATE' && has(oldObject.metadata.annotations) &&
            k in oldObject.metadata.annotations && oldObject.metadata.annotations[k] == object.metadata.annotations[k]))
       message: "Service annotations may only be gw.pranalab.ai/*, or cloud.google.com/neg set to {\"ingress\":true}"
+    # Controllers keep status in annotations (cloud.google.com/neg-status,
+    # for example). The gateway may not remove or change one that was there.
+    - expression: >-
+        request.operation != 'UPDATE' || !has(oldObject.metadata.annotations) ||
+        oldObject.metadata.annotations.all(k,
+          k.startsWith('gw.pranalab.ai/') || k == 'kubectl.kubernetes.io/last-applied-configuration' ||
+          (has(object.metadata.annotations) && k in object.metadata.annotations &&
+           object.metadata.annotations[k] == oldObject.metadata.annotations[k]))
+      message: "the gateway may not remove or change annotations it did not write (anything but gw.pranalab.ai/*)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
