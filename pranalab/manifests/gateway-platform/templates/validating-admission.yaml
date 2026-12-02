@@ -356,16 +356,20 @@ spec:
 # NetworkPolicies only add allowances. The gateway writes two shapes, told
 # apart by the label gw.pranalab.ai/policy-kind, which cannot change:
 #
-#   allowlist  selects exactly one sandbox while it is in allowlist mode
-#              ({gw.pranalab.ai/sandbox: S, gw.pranalab.ai/net: allowlist}),
+#   allowlist  selects exactly one incarnation of one sandbox while it is in
+#              allowlist mode ({gw.pranalab.ai/sandbox: S,
+#              gw.pranalab.ai/net: allowlist, gw.pranalab.ai/incarnation: I}),
 #              is owned by Sandbox S, and has only egress rules to IPv4
 #              ipBlocks outside every reserved range
-#   compose    either one Compose network of one project
-#              ({gw.pranalab.ai/project: P, gw.pranalab.ai/cnet-N: "1"}),
-#              egress only, or one service on that network (the same plus
-#              gw.pranalab.ai/sandbox), ingress only; peers are exactly the
-#              network's selector, never ipBlocks, and ingress never opens
-#              sandboxd's ports
+#   compose    either one Compose network of one project incarnation
+#              ({gw.pranalab.ai/project: P, gw.pranalab.ai/incarnation: I,
+#              gw.pranalab.ai/cnet-N: "1"}), egress only, or one service on
+#              that network (the same plus gw.pranalab.ai/sandbox), ingress
+#              only; peers are exactly the network's selector, never
+#              ipBlocks, and ingress never opens sandboxd's ports
+#
+# The incarnation in every selector keeps a policy from matching the Pods of
+# a later Sandbox or project that reuses the same name.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -422,10 +426,11 @@ spec:
       message: "every rule must list numeric ports, and ingress may not open sandboxd's ports {{ .Values.sandboxdPorts | toJson }}"
     - expression: >-
         variables.kind != 'allowlist' || (
-          size(variables.sel) == 2 && !has(object.spec.podSelector.matchExpressions) &&
+          size(variables.sel) == 3 && !has(object.spec.podSelector.matchExpressions) &&
           'gw.pranalab.ai/sandbox' in variables.sel && variables.sel['gw.pranalab.ai/sandbox'] != '' &&
+          'gw.pranalab.ai/incarnation' in variables.sel && variables.sel['gw.pranalab.ai/incarnation'] != '' &&
           'gw.pranalab.ai/net' in variables.sel && variables.sel['gw.pranalab.ai/net'] == 'allowlist')
-      message: "an allowlist policy selects exactly {gw.pranalab.ai/sandbox: <name>, gw.pranalab.ai/net: allowlist}"
+      message: "an allowlist policy selects exactly {gw.pranalab.ai/sandbox: <name>, gw.pranalab.ai/net: allowlist, gw.pranalab.ai/incarnation: <incarnation>}"
     - expression: >-
         variables.kind != 'allowlist' || (
           has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 && 'gw.pranalab.ai/sandbox' in variables.sel &&
@@ -443,29 +448,30 @@ spec:
         variables.kind != 'compose' || (
           !has(object.spec.podSelector.matchExpressions) &&
           'gw.pranalab.ai/project' in variables.sel && variables.sel['gw.pranalab.ai/project'] != '' &&
+          'gw.pranalab.ai/incarnation' in variables.sel && variables.sel['gw.pranalab.ai/incarnation'] != '' &&
           size(variables.sel.filter(k, k.startsWith('gw.pranalab.ai/cnet-'))) == 1 &&
           variables.sel.all(k, !k.startsWith('gw.pranalab.ai/cnet-') || variables.sel[k] == '1') &&
-          (size(variables.sel) == 2 ||
-           (size(variables.sel) == 3 && 'gw.pranalab.ai/sandbox' in variables.sel && variables.sel['gw.pranalab.ai/sandbox'] != '')))
-      message: "a compose policy selects {gw.pranalab.ai/project, one gw.pranalab.ai/cnet-<network>: \"1\"} (the network), or that plus gw.pranalab.ai/sandbox (one service)"
+          (size(variables.sel) == 3 ||
+           (size(variables.sel) == 4 && 'gw.pranalab.ai/sandbox' in variables.sel && variables.sel['gw.pranalab.ai/sandbox'] != '')))
+      message: "a compose policy selects {gw.pranalab.ai/project, gw.pranalab.ai/incarnation, one gw.pranalab.ai/cnet-<network>: \"1\"} (the network), or that plus gw.pranalab.ai/sandbox (one service)"
     # The network policy carries the members' egress to each other; each
     # service's own ingress policy opens its exposed ports on that service
     # only.
     - expression: >-
         variables.kind != 'compose' || (
-          size(variables.sel) == 2
+          size(variables.sel) == 3
           ? (size(variables.ingress) == 0 && has(object.spec.policyTypes) && object.spec.policyTypes == ['Egress'])
           : (size(variables.egress) == 0 && has(object.spec.policyTypes) && object.spec.policyTypes == ['Ingress']))
       message: "a compose network policy has only egress rules, and a compose service policy only ingress rules"
     - expression: >-
         variables.kind != 'compose' || (
           variables.ingress.all(r, r.from.all(p, has(p.podSelector) && !has(p.ipBlock) && !has(p.namespaceSelector) &&
-            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && size(p.podSelector.matchLabels) == 2 &&
+            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && size(p.podSelector.matchLabels) == 3 &&
             p.podSelector.matchLabels.all(k, k != 'gw.pranalab.ai/sandbox' && k in variables.sel && variables.sel[k] == p.podSelector.matchLabels[k]))) &&
           variables.egress.all(r, r.to.all(p, has(p.podSelector) && !has(p.ipBlock) && !has(p.namespaceSelector) &&
-            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && size(p.podSelector.matchLabels) == 2 &&
+            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && size(p.podSelector.matchLabels) == 3 &&
             p.podSelector.matchLabels.all(k, k != 'gw.pranalab.ai/sandbox' && k in variables.sel && variables.sel[k] == p.podSelector.matchLabels[k]))))
-      message: "a compose policy's peers must be exactly its network's selector (same project and cnet label); no ipBlock or namespaceSelector"
+      message: "a compose policy's peers must be exactly its network's selector (same project, incarnation and cnet label); no ipBlock or namespaceSelector"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

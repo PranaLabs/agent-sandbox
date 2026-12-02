@@ -1,6 +1,6 @@
 # 沙箱网关平台（M1 T5）
 
-2026-12-02 部署在 PoC 集群 `agent-sandbox`（项目 `pranalab-dev-agent-sandbox`）上。同日经过两轮独立评审（Codex）修订：第一轮评审 `9bf0803d`，11 条意见；第二轮评审 `b9b6e698`，A–G 7 条意见和“PoC 上现在就修”的清单；之后按协调者的决定把 NFS 规则改为 Harbor 的目录布局；第三轮评审 `f5b51189` 的配额、Service annotation 和生命周期身份 label 意见，以及 ADR 0009 的 sandboxd 端口和按服务的 Compose 入站策略，也已改完；第四轮评审 `497308a9` 要求 `app.kubernetes.io/managed-by` 也作为身份 label、Service 更新不能删除控制器的 annotation，也已改完。目的是给 sandbox-gateway 准备好它在集群里需要的东西：命名空间、`sandbox-gw` 的基线 NetworkPolicy、准入限制、调度和资源上限、scoped-token router、Redis、RBAC 和密钥。依据是 sandbox-gateway 的 `docs/design.md` 第 2、5.2、5.3、5.8、5.9 节和 ADR 0005。
+2026-12-02 部署在 PoC 集群 `agent-sandbox`（项目 `pranalab-dev-agent-sandbox`）上。同日经过两轮独立评审（Codex）修订：第一轮评审 `9bf0803d`，11 条意见；第二轮评审 `b9b6e698`，A–G 7 条意见和“PoC 上现在就修”的清单；之后按协调者的决定把 NFS 规则改为 Harbor 的目录布局；第三轮评审 `f5b51189` 的配额、Service annotation 和生命周期身份 label 意见，以及 ADR 0009 的 sandboxd 端口和按服务的 Compose 入站策略，也已改完；第四轮评审 `497308a9` 要求 `app.kubernetes.io/managed-by` 也作为身份 label、Service 更新不能删除控制器的 annotation，也已改完；之后按协调者的决定，网关所有 NetworkPolicy 的选择器都要带 `gw.pranalab.ai/incarnation`。目的是给 sandbox-gateway 准备好它在集群里需要的东西：命名空间、`sandbox-gw` 的基线 NetworkPolicy、准入限制、调度和资源上限、scoped-token router、Redis、RBAC 和密钥。依据是 sandbox-gateway 的 `docs/design.md` 第 2、5.2、5.3、5.8、5.9 节和 ADR 0005。
 
 已有的 `sandbox-router` release、controller 和 `sandbox-poc` 都没有改动（见“验证”）。
 
@@ -69,7 +69,11 @@ poc_check() { [ "$(kubectl config current-context)" = "$CTX" ] || { echo "当前
 
 基线之外的放行都由网关按需创建。两种形状用 label `gw.pranalab.ai/policy-kind` 区分，准入限制分别检查，创建后不能改类型：
 
-**`allowlist`**：每个沙箱一条。`podSelector.matchLabels` 恰好是 `{gw.pranalab.ai/sandbox: <沙箱名>, gw.pranalab.ai/net: allowlist}`，所以沙箱切回 `none` 或 `public` 时这条策略自动失效，不会残留放行。**恰好一个** ownerReference，指向这个 Sandbox，Sandbox 删除时自动回收；多一个 owner 会让策略在 Sandbox 删除后残留，被之后同名的 allowlist 沙箱继承，所以被拒绝。网关要用 live Sandbox 的 UID 写 ownerReference（准入只能检查名字）。只有出站规则，peer 只能是 IPv4 ipBlock，不能和保留网段（RFC1918、CGNAT、链路本地/元数据、回环、组播、集群网段、控制面公网端点）重叠；任务请求的目的地包含这些网段时，由网关先收窄再写入。同一 project 的其他 allowlist 沙箱不会继承它（验证里 `t5-allowlist` 只能到 1.1.1.1，`t5-allowlist2` 只能到 8.8.8.8）。
+网关建的所有策略，选择器和 peer 里都必须带 `gw.pranalab.ai/incarnation`。沙箱名和 project ID 可能被之后的创建重用，带上 incarnation，旧策略就不会匹配到新一次创建的 Pod。
+
+这条规则之前建的、选择器里没有 incarnation 的网关策略仍然生效（准入只检查写入），但网关不能再更新它们，只能删除后按新形状重建。
+
+**`allowlist`**：每个沙箱一条。`podSelector.matchLabels` 恰好是 `{gw.pranalab.ai/sandbox: <沙箱名>, gw.pranalab.ai/net: allowlist, gw.pranalab.ai/incarnation: <incarnation>}`，所以沙箱切回 `none` 或 `public` 时这条策略自动失效，不会残留放行。**恰好一个** ownerReference，指向这个 Sandbox，Sandbox 删除时自动回收；多一个 owner 会让策略在 Sandbox 删除后残留，被之后同名的 allowlist 沙箱继承，所以被拒绝。网关要用 live Sandbox 的 UID 写 ownerReference（准入只能检查名字）。只有出站规则，peer 只能是 IPv4 ipBlock，不能和保留网段（RFC1918、CGNAT、链路本地/元数据、回环、组播、集群网段、控制面公网端点）重叠；任务请求的目的地包含这些网段时，由网关先收窄再写入。同一 project 的其他 allowlist 沙箱不会继承它（验证里 `t5-allowlist` 只能到 1.1.1.1，`t5-allowlist2` 只能到 8.8.8.8）。
 
 ```yaml
 metadata:
@@ -77,15 +81,15 @@ metadata:
   labels: {gw.pranalab.ai/owner: gateway, app.kubernetes.io/managed-by: sandbox-gateway, gw.pranalab.ai/policy-kind: allowlist}
   ownerReferences: [{apiVersion: agents.x-k8s.io/v1beta1, kind: Sandbox, name: <沙箱名>, uid: <uid>, blockOwnerDeletion: true}]
 spec:
-  podSelector: {matchLabels: {gw.pranalab.ai/sandbox: <沙箱名>, gw.pranalab.ai/net: allowlist}}
+  podSelector: {matchLabels: {gw.pranalab.ai/sandbox: <沙箱名>, gw.pranalab.ai/net: allowlist, gw.pranalab.ai/incarnation: <I>}}
   policyTypes: [Egress]
   egress: [{to: [{ipBlock: {cidr: 203.0.113.0/24}}], ports: [{port: 443, protocol: TCP}]}]
 ```
 
 **`compose`**：NetworkPolicy 的选择器只能匹配固定的 label 值，表达不了“和自己同一 project 的 Pod”，所以按 Compose network 建，分两种：
 
-- **network 策略**（每个 network 一条，只有出站）：`podSelector.matchLabels` 恰好是 `{gw.pranalab.ai/project: P, gw.pranalab.ai/cnet-<network>: "1"}`，出站 peer 恰好是同一个选择器，端口是这个 network 上各服务 `expose` 的端口。
-- **service 策略**（每个服务在每个 network 上一条，只有入站）：选择器是 network 选择器加 `gw.pranalab.ai/sandbox: <这个服务的沙箱>`，入站 peer 恰好是 network 选择器（同一 project、同一 cnet label），端口是这个服务 `expose` 的端口。这样一个服务暴露的端口只在这个服务上打开，同一 network 的其他成员即使监听同一端口也不会被别人访问到。
+- **network 策略**（每个 network 一条，只有出站）：`podSelector.matchLabels` 恰好是 `{gw.pranalab.ai/project: P, gw.pranalab.ai/incarnation: I, gw.pranalab.ai/cnet-<network>: "1"}`，出站 peer 恰好是同一个选择器，端口是这个 network 上各服务 `expose` 的端口。
+- **service 策略**（每个服务在每个 network 上一条，只有入站）：选择器是 network 选择器加 `gw.pranalab.ai/sandbox: <这个服务的沙箱>`，入站 peer 恰好是 network 选择器（同一 project、同一 incarnation、同一 cnet label），端口是这个服务 `expose` 的端口。这样一个服务暴露的端口只在这个服务上打开，同一 network 的其他成员即使监听同一端口也不会被别人访问到。
 
 两种的 peer 都不能是 ipBlock 或 `namespaceSelector`，也不能带 `gw.pranalab.ai/sandbox`；入站永远不能开放 sandboxd 的 48080、48090（包括覆盖它们的端口范围），任务自己的 8080、9090 可以开放。不同 network 的成员之间不通，即使属于同一 project（验证里 `t5-none` 在 n1、`t5-n2` 在 n2，互相不通；`t5-public` 同时在两个 network，和两边都通；`t5-none` 监听 7000 但没有 expose，同一 network 的 `t5-public` 也连不上；按 Pod IP 和 Service ClusterIP 结果相同）。
 
@@ -95,18 +99,18 @@ metadata:
   name: <project 哈希>-cnet-<network>
   labels: {gw.pranalab.ai/owner: gateway, app.kubernetes.io/managed-by: sandbox-gateway, gw.pranalab.ai/policy-kind: compose}
 spec:
-  podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/cnet-<network>: "1"}}
+  podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/incarnation: <I>, gw.pranalab.ai/cnet-<network>: "1"}}
   policyTypes: [Egress]
-  egress: [{to: [{podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/cnet-<network>: "1"}}}], ports: [{port: 8080, protocol: TCP}]}]
+  egress: [{to: [{podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/incarnation: <I>, gw.pranalab.ai/cnet-<network>: "1"}}}], ports: [{port: 8080, protocol: TCP}]}]
 ---
 # service 策略
 metadata:
   name: <沙箱名>-cnet-<network>
   labels: {gw.pranalab.ai/owner: gateway, app.kubernetes.io/managed-by: sandbox-gateway, gw.pranalab.ai/policy-kind: compose}
 spec:
-  podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/cnet-<network>: "1", gw.pranalab.ai/sandbox: <沙箱名>}}
+  podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/incarnation: <I>, gw.pranalab.ai/cnet-<network>: "1", gw.pranalab.ai/sandbox: <沙箱名>}}
   policyTypes: [Ingress]
-  ingress: [{from: [{podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/cnet-<network>: "1"}}}], ports: [{port: 8080, protocol: TCP}]}]
+  ingress: [{from: [{podSelector: {matchLabels: {gw.pranalab.ai/project: <P>, gw.pranalab.ai/incarnation: <I>, gw.pranalab.ai/cnet-<network>: "1"}}}], ports: [{port: 8080, protocol: TCP}]}]
 ```
 
 label 值最长 63 个字符，project ID 和 network 名太长时要用哈希。
@@ -271,9 +275,9 @@ poc_check && helmfile -l group=gateway-platform sync
 
 ## 验证
 
-脚本是 [`tests/gateway-platform/verify.sh`](tests/gateway-platform/verify.sh)。每项检查都写了期望值，结果写进 `summary.tsv`，每行是 `PASS`、`FAIL` 或 `SKIP`（没有期望值，即沙箱探测自己）。脚本的退出码**只由这个文件决定**：有任何 `FAIL`，或者 `PASS` 加 `FAIL` 的行数不等于脚本里写的 `EXPECTED_CHECKS`（414），就以非零退出。期望被准入拒绝的请求，必须在错误信息里匹配到对应策略的名字（或 RBAC 的 `is forbidden: User`），其他错误（服务器不可达、对象格式错）都算失败。
+脚本是 [`tests/gateway-platform/verify.sh`](tests/gateway-platform/verify.sh)。每项检查都写了期望值，结果写进 `summary.tsv`，每行是 `PASS`、`FAIL` 或 `SKIP`（没有期望值，即沙箱探测自己）。脚本的退出码**只由这个文件决定**：有任何 `FAIL`，或者 `PASS` 加 `FAIL` 的行数不等于脚本里写的 `EXPECTED_CHECKS`（422），就以非零退出。期望被准入拒绝的请求，必须在错误信息里匹配到对应策略的名字（或 RBAC 的 `is forbidden: User`），其他错误（服务器不可达、对象格式错）都算失败。
 
-本次结果：`tests/gateway-platform/results/verify-20261202t141828/summary.tsv`（不提交），**414 项全部通过，7 项 SKIP，退出码 0**，`summary.tsv` 里每行都是一条完整记录。
+本次结果：`tests/gateway-platform/results/verify-20261202t153640/summary.tsv`（不提交），**422 项全部通过，7 项 SKIP，退出码 0**，`summary.tsv` 里每行都是一条完整记录。
 
 - 网关的对象（Sandbox、Service、NetworkPolicy）都用 `kubectl --as=system:serviceaccount:sandbox-gateway-system:sandbox-gateway` 创建，所以准入限制对它们生效。
 - token 由 [`tests/gateway-platform/mint`](tests/gateway-platform/mint/main.go) 签发：在 v1.0.12 源码树里编译，调用上游的 `authz.MintScopedTokenV2Sandbox`。私钥通过管道从 Secret 读入；token 和 sandboxd token 只在 shell 变量和管道里，以 header 行的形式经 stdin 交给客户端 Pod 里的 `curl -H @-`，不写文件，不进任何进程的参数。
@@ -310,8 +314,8 @@ sandboxd 都在 48080、48090 上（ADR 0009），沙箱用 scale 测试的参�
 | NetworkPolicy：缺网关 label；label 为 platform；改平台的 `gw-default-deny`、删 `gw-default-deny`、删 `gw-net-public`；改、删管理员建的 `t5-admin-np`；`delete --all`（逐个删除） | 被 `gw-ownership` 拒绝 | 一致 |
 | NetworkPolicy 的 `deletecollection` API 请求 | RBAC 拒绝 | 一致 |
 | NetworkPolicy：没有 `policy-kind`；未知 kind；改已有策略的 kind | 被 `gw-networkpolicy` 拒绝 | 一致 |
-| `allowlist`：`podSelector: {}`；只按 sandbox 选（没有 `net=allowlist`）；按 project 选；多一个选择 label；没有 ownerReference；owner 是另一个 Sandbox；多一个 owner；Pod peer；有入站规则；ipBlock `0.0.0.0/0`、`10.0.0.0/8`、`10.84.1.5/32`、`10.80.0.2/32`、`172.16.0.0/12`、`192.168.1.0/24`、`100.64.0.0/10`、`169.254.169.254/32`、`169.254.20.10/32`、`35.240.244.237/32`、`8.0.0.0/5`、`::/0`；`namespaceSelector` peer；规则缺 peer；缺端口；命名端口 | 被 `gw-networkpolicy` 拒绝 | 一致 |
-| `compose`：ipBlock peer；peer 属于另一个 project；peer 属于另一个 network；peer 是整个 project；选中整个 project；`namespaceSelector` peer；service 策略入站 sandboxd 48080；入站端口范围 48000–48100；network 策略带入站；service 策略带出站；peer 是单个沙箱；选择器含两个 network | 被 `gw-networkpolicy` 拒绝 | 一致 |
+| `allowlist`：`podSelector: {}`；只按 sandbox 选（没有 `net=allowlist`）；按 project 选；多一个选择 label；没有 incarnation；有 incarnation 但多一个 key；没有 ownerReference；owner 是另一个 Sandbox；多一个 owner；Pod peer；有入站规则；ipBlock `0.0.0.0/0`、`10.0.0.0/8`、`10.84.1.5/32`、`10.80.0.2/32`、`172.16.0.0/12`、`192.168.1.0/24`、`100.64.0.0/10`、`169.254.169.254/32`、`169.254.20.10/32`、`35.240.244.237/32`、`8.0.0.0/5`、`::/0`；`namespaceSelector` peer；规则缺 peer；缺端口；命名端口 | 被 `gw-networkpolicy` 拒绝 | 一致 |
+| `compose`：ipBlock peer；peer 属于另一个 project；peer 属于另一个 network；peer 是整个 project；选中整个 project；`namespaceSelector` peer；service 策略入站 sandboxd 48080；入站端口范围 48000–48100；network 策略带入站；service 策略带出站；peer 是单个沙箱；选择器含两个 network；network 策略或 service 策略没有 incarnation；多一个 key；peer 的 incarnation 不同 | 被 `gw-networkpolicy` 拒绝 | 一致 |
 | Service：按 project 和沙箱选择的 ClusterIP；带 `gw.pranalab.ai/service` 和 GKE 默认的 `cloud.google.com/neg: {"ingress":true}` | 允许 | 允许 |
 | Service：NodePort；LoadBalancer；ExternalName；选择器没有 project；没有选择器；选择整个 project；独立 NEG 的 `cloud.google.com/neg: {"exposed_ports": …}`；其他云 annotation（`cloud.google.com/backend-config`） | 被 `gw-service-shape` 拒绝 | 一致 |
 | Service：`externalIPs` | 拒绝 | 被 GKE 的 DenyServiceExternalIPs 先拦下（`gw-service-shape` 也会拒绝） |

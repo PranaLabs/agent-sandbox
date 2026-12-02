@@ -68,7 +68,7 @@ mkdir -p "$RESULTS"
 SUMMARY="$RESULTS/summary.tsv"
 : >"$SUMMARY"
 # The number of checks with an expectation. Update it when checks are added.
-EXPECTED_CHECKS=414
+EXPECTED_CHECKS=422
 
 cleanup() {
   log "cleanup"
@@ -100,11 +100,11 @@ sandbox_json() {
     --arg sbd "$SANDBOXD_IMAGE" --arg py "$PYTHON_IMAGE" --arg hash "$hash" '
   {apiVersion: "agents.x-k8s.io/v1beta1", kind: "Sandbox",
    metadata: {name: $name, namespace: $ns, labels: {"gw.pranalab.ai/dev": "t5", "app.kubernetes.io/managed-by": "sandbox-gateway", "gw.pranalab.ai/net": $net,
-     "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name, "gw.pranalab.ai/incarnation": ("i-" + $name),
+     "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name, "gw.pranalab.ai/incarnation": ("i-" + $project),
      "gw.pranalab.ai/trial": ("tr-" + $name)}},
    spec: {podTemplate: {
      metadata: {labels: ({"gw.pranalab.ai/dev": "t5", "app.kubernetes.io/managed-by": "sandbox-gateway", "gw.pranalab.ai/net": $net,
-       "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name, "gw.pranalab.ai/incarnation": ("i-" + $name),
+       "gw.pranalab.ai/project": $project, "gw.pranalab.ai/sandbox": $name, "gw.pranalab.ai/incarnation": ("i-" + $project),
        "gw.pranalab.ai/trial": ("tr-" + $name)}
        + ([$networks | split(" ")[] | select(. != "") | {key: ("gw.pranalab.ai/cnet-" + .), value: "1"}] | from_entries))},
      spec: {
@@ -136,9 +136,11 @@ netpol_json() {
 }
 # compose_spec PROJECT NETWORK PORTS: the network's policy, egress from every
 # member to the other members on PORTS (a JSON list).
+# The test sandboxes' incarnation is "i-<project>", one per project, as the
+# gateway assigns it.
 compose_spec() {
   jq -n --arg p "$1" --arg n "gw.pranalab.ai/cnet-$2" --argjson ports "$3" '
-    ({"gw.pranalab.ai/project": $p} + {($n): "1"}) as $sel |
+    ({"gw.pranalab.ai/project": $p, "gw.pranalab.ai/incarnation": ("i-" + $p)} + {($n): "1"}) as $sel |
     {podSelector: {matchLabels: $sel}, policyTypes: ["Egress"],
      egress: [{to: [{podSelector: {matchLabels: $sel}}], ports: [$ports[] | {port: ., protocol: "TCP"}]}]}'
 }
@@ -146,13 +148,13 @@ compose_spec() {
 # that network, opening its exposed PORTS to the network's members only.
 service_spec() {
   jq -n --arg p "$1" --arg n "gw.pranalab.ai/cnet-$2" --arg s "$3" --argjson ports "$4" '
-    ({"gw.pranalab.ai/project": $p} + {($n): "1"}) as $net |
+    ({"gw.pranalab.ai/project": $p, "gw.pranalab.ai/incarnation": ("i-" + $p)} + {($n): "1"}) as $net |
     {podSelector: {matchLabels: ($net + {"gw.pranalab.ai/sandbox": $s})}, policyTypes: ["Ingress"],
      ingress: [{from: [{podSelector: {matchLabels: $net}}], ports: [$ports[] | {port: ., protocol: "TCP"}]}]}'
 }
-allowlist_spec() { # allowlist_spec SANDBOX CIDR PORT
-  jq -n --arg s "$1" --arg c "$2" --argjson port "$3" '
-    {podSelector: {matchLabels: {"gw.pranalab.ai/sandbox": $s, "gw.pranalab.ai/net": "allowlist"}}, policyTypes: ["Egress"],
+allowlist_spec() { # allowlist_spec SANDBOX CIDR PORT [INCARNATION, default i-t5a]
+  jq -n --arg s "$1" --arg c "$2" --argjson port "$3" --arg i "${4:-i-t5a}" '
+    {podSelector: {matchLabels: {"gw.pranalab.ai/sandbox": $s, "gw.pranalab.ai/net": "allowlist", "gw.pranalab.ai/incarnation": $i}}, policyTypes: ["Egress"],
      egress: [{to: [{ipBlock: {cidr: $c}}], ports: [{port: $port, protocol: "TCP"}]}]}'
 }
 
@@ -269,8 +271,8 @@ np_try() { # np_try NAME EXPECT KIND SPEC_JSON [FILTER]
 # checks the name in the ownerReference, the API server its format.
 uid_of_admission() { echo 00000000-0000-0000-0000-000000000005; }
 EG='"policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "1.1.1.1/32"}}], "ports": [{"port": 443}]}]'
-ASEL='"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x", "gw.pranalab.ai/net": "allowlist"}}'
-CSEL='{"gw.pranalab.ai/project": "t5a", "gw.pranalab.ai/cnet-n1": "1"}'
+ASEL='"podSelector": {"matchLabels": {"gw.pranalab.ai/sandbox": "t5-x", "gw.pranalab.ai/net": "allowlist", "gw.pranalab.ai/incarnation": "i-t5a"}}'
+CSEL='{"gw.pranalab.ai/project": "t5a", "gw.pranalab.ai/incarnation": "i-t5a", "gw.pranalab.ai/cnet-n1": "1"}'
 np_try "allowlist 1.1.1.1/32:443 for one sandbox" allowed allowlist "$(allowlist_spec t5-x 1.1.1.1/32 443)"
 np_try "compose network egress on 7000 and 8080" allowed compose "$(compose_spec t5a n1 '[7000, 8080]')"
 np_try "compose service ingress on task ports 8080 and 9090" allowed compose "$(service_spec t5a n1 t5-x '[8080, 9090]')"
@@ -282,6 +284,8 @@ np_try "allowlist: podSelector {}" "$NPD" allowlist "{\"podSelector\": {}, $EG}"
 np_try "allowlist: by sandbox without net=allowlist" "$NPD" allowlist "{\"podSelector\": {\"matchLabels\": {\"gw.pranalab.ai/sandbox\": \"t5-x\"}}, $EG}"
 np_try "allowlist: by project" "$NPD" allowlist "{\"podSelector\": {\"matchLabels\": {\"gw.pranalab.ai/project\": \"t5a\", \"gw.pranalab.ai/net\": \"allowlist\"}}, $EG}"
 np_try "allowlist: extra selector label" "$NPD" allowlist "{\"podSelector\": {\"matchLabels\": {\"gw.pranalab.ai/sandbox\": \"t5-x\", \"gw.pranalab.ai/net\": \"allowlist\", \"a\": \"b\"}}, $EG}"
+np_try "allowlist: no incarnation" "$NPD" allowlist "$(allowlist_spec t5-x 1.1.1.1/32 443)" 'del(.spec.podSelector.matchLabels["gw.pranalab.ai/incarnation"])'
+np_try "allowlist: incarnation plus an extra key" "$NPD" allowlist "$(allowlist_spec t5-x 1.1.1.1/32 443)" '.spec.podSelector.matchLabels.a = "b"'
 np_try "allowlist: no ownerReference" "$NPD" allowlist "$(allowlist_spec t5-x 1.1.1.1/32 443)" 'del(.metadata.ownerReferences)'
 np_try "allowlist: owner is another Sandbox" "$NPD" allowlist "$(allowlist_spec t5-x 1.1.1.1/32 443)" '.metadata.ownerReferences[0].name = "t5-y"'
 np_try "allowlist: a second owner" "$NPD" allowlist "$(allowlist_spec t5-x 1.1.1.1/32 443)" \
@@ -311,6 +315,18 @@ np_try "compose: service policy with egress" "$NPD" compose \
   "$(service_spec t5a n1 t5-x '[7000]' | jq --argjson s "$CSEL" '.policyTypes = ["Ingress", "Egress"] | .egress = [{to: [{podSelector: {matchLabels: $s}}], ports: [{port: 7000}]}]')"
 np_try "compose: service peer is one sandbox" "$NPD" compose \
   "$(service_spec t5a n1 t5-x '[7000]' | jq '.ingress[0].from[0].podSelector.matchLabels["gw.pranalab.ai/sandbox"] = "t5-y"')"
+np_try "compose: network policy without incarnation" "$NPD" compose \
+  "$(compose_spec t5a n1 '[7000]' | jq 'del(.podSelector.matchLabels["gw.pranalab.ai/incarnation"], .egress[0].to[0].podSelector.matchLabels["gw.pranalab.ai/incarnation"])')"
+np_try "compose: network policy with an extra key" "$NPD" compose \
+  "$(compose_spec t5a n1 '[7000]' | jq '.podSelector.matchLabels.a = "b" | .egress[0].to[0].podSelector.matchLabels.a = "b"')"
+np_try "compose: network peer in another incarnation" "$NPD" compose \
+  "$(compose_spec t5a n1 '[7000]' | jq '.egress[0].to[0].podSelector.matchLabels["gw.pranalab.ai/incarnation"] = "i-old"')"
+np_try "compose: service policy without incarnation" "$NPD" compose \
+  "$(service_spec t5a n1 t5-x '[7000]' | jq 'del(.podSelector.matchLabels["gw.pranalab.ai/incarnation"], .ingress[0].from[0].podSelector.matchLabels["gw.pranalab.ai/incarnation"])')"
+np_try "compose: service policy with an extra key" "$NPD" compose \
+  "$(service_spec t5a n1 t5-x '[7000]' | jq '.podSelector.matchLabels.a = "b"')"
+np_try "compose: service peer in another incarnation" "$NPD" compose \
+  "$(service_spec t5a n1 t5-x '[7000]' | jq '.ingress[0].from[0].podSelector.matchLabels["gw.pranalab.ai/incarnation"] = "i-old"')"
 np_try "compose: selector with two networks" "$NPD" compose \
   "$(compose_spec t5a n1 '[7000]' | jq '.podSelector.matchLabels["gw.pranalab.ai/cnet-n2"] = "1"')"
 try "networkpolicy: update platform gw-default-deny" "$OWN" kg -n "$SNS" label networkpolicy gw-default-deny gw.pranalab.ai/t5=x
@@ -381,8 +397,8 @@ for s in t5-public t5-n2; do
   svc_json "svc-$s" "{\"gw.pranalab.ai/project\": \"t5a\", \"gw.pranalab.ai/sandbox\": \"$s\"}" | kg apply -f - >/dev/null
 done
 uid_of() { k -n "$SNS" get sandbox "$1" -o jsonpath='{.metadata.uid}'; }
-netpol_json t5-allowlist allowlist "$(allowlist_spec t5-allowlist 1.1.1.1/32 443)" "$(uid_of t5-allowlist)" t5-allowlist | kg apply -f - >/dev/null
-netpol_json t5-allowlist2 allowlist "$(allowlist_spec t5-allowlist2 8.8.8.8/32 443)" "$(uid_of t5-allowlist2)" t5-allowlist2 | kg apply -f - >/dev/null
+netpol_json t5-allowlist allowlist "$(allowlist_spec t5-allowlist 1.1.1.1/32 443 i-t5b)" "$(uid_of t5-allowlist)" t5-allowlist | kg apply -f - >/dev/null
+netpol_json t5-allowlist2 allowlist "$(allowlist_spec t5-allowlist2 8.8.8.8/32 443 i-t5b)" "$(uid_of t5-allowlist2)" t5-allowlist2 | kg apply -f - >/dev/null
 # Compose: each network's egress policy, and each exposing service's ingress
 # policy. t5-public exposes 7000 and the task port 8080 on n1 and n2, t5-n2
 # exposes 7000 on n2; t5-none listens on 7000 but exposes nothing.
