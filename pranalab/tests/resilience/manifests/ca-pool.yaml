@@ -1,0 +1,12 @@
+# Test 3.3: a one-replica warm pool on the res-ca SandboxTemplate, which
+# n-autoscaler.sh builds from gvisor-tiny's pod template (gvisor-swap pool).
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: res-ca
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: res-ca

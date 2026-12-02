@@ -159,6 +159,14 @@ what the deployed stack supports before gateway work: NFS under gVisor,
 multi-container Sandboxes, per-sandbox NetworkPolicies, and other limits.
 [`tests/m0/REPORT.md`](tests/m0/REPORT.md) (in Chinese) has the results.
 
+## Disruption, failure and security tests
+
+[`tests/resilience/`](tests/resilience/) holds the scripts that check how the
+stack behaves under node drains, autoscaling, node loss, controller, router
+and sandboxd failures, and where its network, credential, authorization and
+gVisor boundaries are. [`tests/resilience/REPORT.md`](tests/resilience/REPORT.md)
+(in Chinese) has the results.
+
 ## Teardown
 
 Reverse order, while the cluster still exists:

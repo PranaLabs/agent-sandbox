@@ -1,0 +1,17 @@
+# The third PDB from examples/manual-pdb/README.md at v1.0.12 ("Sandboxes
+# Created Without a Claim"): every directly created sandbox Pod in sandbox-poc,
+# and no evictions of them while it exists.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: res-direct-sandboxes
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  minAvailable: 1000000
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchExpressions:
+      - {key: agents.x-k8s.io/sandbox-name-hash, operator: Exists}
+      - {key: agents.x-k8s.io/claim-uid, operator: DoesNotExist}
+      - {key: agents.x-k8s.io/warm-pool-sandbox, operator: DoesNotExist}

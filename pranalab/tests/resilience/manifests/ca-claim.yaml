@@ -1,0 +1,10 @@
+# Test 3.3: a SandboxClaim that adopts the res-ca warm pool's Pod.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: res-ca-claim
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}, resilience.pranalab.ai/case: ca}
+spec:
+  warmPoolRef:
+    name: res-ca

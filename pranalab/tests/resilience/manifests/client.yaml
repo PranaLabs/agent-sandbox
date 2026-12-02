@@ -1,0 +1,41 @@
+# The test client: a runc Pod on the system pool that stands in for the
+# future gateway. It reaches the router's TLS port with its own projected
+# ServiceAccount token (the router runs TokenReview) and trusts the router's
+# CA, copied as ConfigMap res-router-ca. Like ../../m0/manifests/client.yaml,
+# plus a python container whose probe (client/probe.py) logs millisecond
+# timestamps, which busybox date cannot.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: res-client
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: system}
+  terminationGracePeriodSeconds: 1
+  securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: curl
+      image: ${CURL_IMAGE}
+      command: ["sleep", "infinity"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 1536Mi}}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+      volumeMounts: [{name: ca, mountPath: /ca}, {name: tmp, mountPath: /tmp}]
+    - name: grpcurl
+      image: ${GRPCURL_IMAGE}
+      command: ["sleep", "infinity"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+      volumeMounts: [{name: ca, mountPath: /ca}, {name: tmp, mountPath: /tmp}]
+    - name: py
+      image: ${PYTHON_IMAGE}
+      command: ["sleep", "infinity"]
+      env: [{name: HOME, value: /tmp}]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+      volumeMounts: [{name: ca, mountPath: /ca}, {name: tmp, mountPath: /tmp}]
+  volumes:
+    - name: ca
+      configMap: {name: res-router-ca}
+    - name: tmp
+      emptyDir: {sizeLimit: 6Gi}

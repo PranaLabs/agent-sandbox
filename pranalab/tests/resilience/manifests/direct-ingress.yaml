@@ -1,0 +1,22 @@
+# Test 5.4: ingress for the sandboxd-auth Sandbox, from the router (as the
+# managed per-template policy allows) and from res-client (labelled
+# resilience.pranalab.ai/role=client by the script), so the test can reach
+# sandboxd straight on the Pod IP too. A directly created Sandbox has no
+# managed policy (the controller strips the template-ref-hash label), so
+# without this policy any Pod could reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: res-direct-ingress
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podSelector:
+    matchLabels: {resilience.pranalab.ai/case: sbdauth}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {resilience.pranalab.ai/role: client}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agent-sandbox-system}}
+          podSelector: {matchLabels: {app: sandbox-router}}
+      ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]

@@ -1,0 +1,67 @@
+# A temporary second router for test 5.3 (scoped-token v2). It is not part of
+# the PoC deployment in ../../../helmfile.yaml.gotmpl: s-router-authz.sh syncs
+# it, tests it and destroys it again.
+#
+# The upstream chart fixes its resource names (sandbox-router,
+# sandbox-router-svc), so this instance lives in its own namespace,
+# res-scoped-router, which the script creates with the test label. It watches
+# only sandbox-poc (a Role, not a second ClusterRole) and serves plain HTTP on
+# 8080; the test client is in the cluster. The verification key set is
+# ConfigMap res-scoped-token-keys, which the script creates from a key pair it
+# generates for the test.
+
+environments:
+  default:
+    values:
+      - ../../../images.lock.yaml
+---
+helmDefaults:
+  kubeContext: gke_pranalab-dev-agent-sandbox_asia-southeast1-b_agent-sandbox
+  wait: true
+  timeout: 300
+
+releases:
+  - name: res-scoped-router
+    namespace: res-scoped-router
+    createNamespace: false
+    chart: git::https://github.com/kubernetes-sigs/agent-sandbox.git@sandbox-router/helm?ref=4863a629bd6ea0c53a70c1712c46058f4b46f81b
+    values:
+      - namespace:
+          name: res-scoped-router
+        image:
+          repository: {{ .Values.images.router.repository }}
+          tag: {{ .Values.images.router.tag }}
+        replicaCount: 1
+        router:
+          cacheEnabled: true
+          cacheNamespace: sandbox-poc
+          extraArgs:
+            - --authz-scoped-token-verification-keys-file=/var/run/secrets/sandbox-router/scoped-token/verification-keys.json
+        authz:
+          mode: scoped-token
+        extraVolumes:
+          - name: scoped-token-verification-keys
+            configMap:
+              name: res-scoped-token-keys
+        extraVolumeMounts:
+          - name: scoped-token-verification-keys
+            mountPath: /var/run/secrets/sandbox-router/scoped-token
+            readOnly: true
+        podLabels:
+          m0.pranalab.ai/test: resilience
+        nodeSelector:
+          cloud.google.com/gke-nodepool: system
+        pdb:
+          enabled: false
+        networkPolicy:
+          enabled: false
+    jsonPatches:
+      - target:
+          group: apps
+          version: v1
+          kind: Deployment
+          name: sandbox-router
+        patch:
+          - op: replace
+            path: /spec/template/spec/containers/0/image
+            value: {{ .Values.images.router.repository }}:{{ .Values.images.router.tag }}@{{ .Values.images.router.digest }}

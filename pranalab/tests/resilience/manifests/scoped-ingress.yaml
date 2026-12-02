@@ -1,0 +1,17 @@
+# Test 5.3: let the temporary scoped-token router in namespace
+# res-scoped-router reach sandboxd in the authz test's Sandboxes. The
+# controller's per-template policy admits only agent-sandbox-system's router.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: res-scoped-ingress
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: ${TEST}}
+spec:
+  podSelector:
+    matchLabels: {resilience.pranalab.ai/case: authz}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: res-scoped-router}}
+      ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]
