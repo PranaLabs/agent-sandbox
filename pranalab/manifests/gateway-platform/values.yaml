@@ -68,20 +68,27 @@ sandboxPriorityClass:
   value: 0
 
 # Upper bounds for sandbox-gw on the shared PoC sandbox pools (10
-# c4-standard-8 nodes at most). The LimitRange fills in requests and the
-# memory limit for containers that leave them out.
+# c4-standard-8 nodes at most). Sized for the planned 1000-sandbox load test
+# at the scale tests' reference profile (gvisor-tiny: 50m CPU and 128Mi
+# requested, 512Mi memory limit per Pod): 1000 Pods need 50 CPU, 125Gi of
+# requests and 500Gi of memory limits. The quota adds 20 % headroom for
+# other gateway sandboxes running in the namespace at the same time.
 quota:
-  pods: "1000"
+  pods: "1200"
   requests.cpu: "60"
-  requests.memory: 200Gi
-  limits.memory: 400Gi
+  requests.memory: 150Gi
+  limits.memory: 600Gi
+# Containers that leave resources out, including sandboxd's install init
+# containers, get the reference profile, so they never make a Pod count more
+# than 512Mi of memory limit. Explicit resources from the gateway win.
 containerDefaults:
-  defaultRequest: {cpu: 100m, memory: 128Mi}
-  default: {memory: 1Gi}
+  defaultRequest: {cpu: 50m, memory: 128Mi}
+  default: {memory: 512Mi}
 
-# sandboxd's ports. Only the routers and the gateway reach them; a policy the
-# gateway writes may not open them to other sandboxes.
-sandboxdPorts: [8080, 9090]
+# sandboxd's REST and gRPC ports in gateway-managed sandboxes (sandbox-gateway
+# ADR 0009). Only the routers and the gateway reach them; a policy the gateway
+# writes may not open them to other sandboxes. Tasks may use 8080 and 9090.
+sandboxdPorts: [48080, 48090]
 
 redis:
   resources:

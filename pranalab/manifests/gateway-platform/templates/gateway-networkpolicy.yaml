@@ -35,4 +35,4 @@ spec:
     # reach sandboxd; this hop has no TLS yet (gateway-platform.md).
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.sandboxNamespace }}}}
-      ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]
+      ports: [{{- range $i, $p := .Values.sandboxdPorts }}{{ if $i }}, {{ end }}{port: {{ $p }}, protocol: TCP}{{- end }}]

@@ -13,8 +13,8 @@
 #   gw-pod-shape        every Pod created in sandbox-gw, whoever creates it
 #   gw-ownership        the gateway changes and deletes only Services,
 #                       ConfigMaps, PDBs and NetworkPolicies it created
-#   gw-service-shape    ClusterIP Services of one project
-#   gw-pdb-shape        PDBs of one project
+#   gw-service-shape    ClusterIP Services of one sandbox, no cloud annotations
+#   gw-pdb-shape        PDBs of one project incarnation
 #   gw-networkpolicy    two policy shapes, allowlist and compose
 {{- $ns := .Values.sandboxNamespace }}
 {{- $ctx := dict "nfs" .Values.cluster.filestoreServer "root" (trimSuffix "/" .Values.nfsRoot) "pc" .Values.sandboxPriorityClass.name "pv" .Values.sandboxPriorityClass.value }}
@@ -112,25 +112,45 @@ spec:
       expression: >-
         request.operation == 'UPDATE' && has(oldObject.spec.podTemplate.metadata) && has(oldObject.spec.podTemplate.metadata.labels)
         ? oldObject.spec.podTemplate.metadata.labels : {}
-    - name: project
-      expression: "'gw.pranalab.ai/project' in variables.labels ? variables.labels['gw.pranalab.ai/project'] : ''"
+    - name: top
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldTop
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    # The labels the gateway uses to find a sandbox, its project's members
+    # and its Pods: on the Sandbox (teardown lists Sandboxes by them) and on
+    # the podTemplate (the Pod, NetworkPolicies, Services and PDBs).
+    - name: identity
+      expression: "['gw.pranalab.ai/project', 'gw.pranalab.ai/sandbox', 'gw.pranalab.ai/incarnation', 'gw.pranalab.ai/trial']"
+    - name: cnet
+      expression: "variables.labels.filter(k, k.startsWith('gw.pranalab.ai/cnet-'))"
+    - name: oldCnet
+      expression: "variables.oldLabels.filter(k, k.startsWith('gw.pranalab.ai/cnet-'))"
   validations:
 {{- include "gw.podChecks" $ctx }}
     - expression: "!has(object.spec.volumeClaimTemplates) || size(object.spec.volumeClaimTemplates) == 0"
       message: "volumeClaimTemplates are not allowed"
-    # Identity: NetworkPolicies, Services and PDBs select sandboxes by these
-    # labels, so they must be present and must not change after creation.
     - expression: >-
-        variables.project != '' &&
+        ['gw.pranalab.ai/project', 'gw.pranalab.ai/incarnation'].all(k, k in variables.labels && variables.labels[k] != '') &&
         'gw.pranalab.ai/sandbox' in variables.labels && variables.labels['gw.pranalab.ai/sandbox'] == object.metadata.name &&
         'gw.pranalab.ai/net' in variables.labels && variables.labels['gw.pranalab.ai/net'] in ['none', 'public', 'allowlist']
-      message: "podTemplate labels must set gw.pranalab.ai/project, gw.pranalab.ai/sandbox (the Sandbox's name) and gw.pranalab.ai/net (none, public or allowlist)"
+      message: "podTemplate labels must set gw.pranalab.ai/project, gw.pranalab.ai/incarnation, gw.pranalab.ai/sandbox (the Sandbox's name) and gw.pranalab.ai/net (none, public or allowlist)"
+    - expression: >-
+        variables.identity.all(k, (k in variables.top) == (k in variables.labels) &&
+          (!(k in variables.labels) || variables.top[k] == variables.labels[k]))
+      message: "the Sandbox's labels and its podTemplate labels must agree on gw.pranalab.ai/project, sandbox, incarnation and trial"
     - expression: >-
         request.operation == 'CREATE' ||
-        ['gw.pranalab.ai/project', 'gw.pranalab.ai/sandbox', 'gw.pranalab.ai/trial'].all(k,
+        variables.identity.all(k,
           (k in variables.labels) == (k in variables.oldLabels) &&
-          (!(k in variables.labels) || variables.labels[k] == variables.oldLabels[k]))
-      message: "gw.pranalab.ai/project, gw.pranalab.ai/sandbox and gw.pranalab.ai/trial cannot change; gw.pranalab.ai/net can"
+          (!(k in variables.labels) || variables.labels[k] == variables.oldLabels[k]) &&
+          (k in variables.top) == (k in variables.oldTop) &&
+          (!(k in variables.top) || variables.top[k] == variables.oldTop[k]))
+      message: "gw.pranalab.ai/project, sandbox, incarnation and trial cannot change on the Sandbox or its podTemplate; gw.pranalab.ai/net can"
+    - expression: >-
+        request.operation == 'CREATE' ||
+        (size(variables.cnet) == size(variables.oldCnet) &&
+         variables.cnet.all(k, k in variables.oldLabels && variables.labels[k] == variables.oldLabels[k]))
+      message: "Compose network membership (gw.pranalab.ai/cnet-*) cannot change"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -257,8 +277,20 @@ spec:
       message: "Services must be ClusterIP, without externalIPs, externalName, nodePort or load balancer fields"
     - expression: >-
         has(object.spec.selector) &&
-        object.spec.selector.exists(k, k == 'gw.pranalab.ai/project' && object.spec.selector[k] != '')
-      message: "a Service's selector must name one gw.pranalab.ai/project"
+        ['gw.pranalab.ai/project', 'gw.pranalab.ai/sandbox'].all(k, k in object.spec.selector && object.spec.selector[k] != '')
+      message: "a Service's selector must name one gw.pranalab.ai/project and one gw.pranalab.ai/sandbox (one Compose service)"
+    # Annotations make cloud controllers act: cloud.google.com/neg with
+    # exposed_ports creates standalone network endpoint groups even for a
+    # ClusterIP Service. Only the gateway's own annotations are allowed, plus
+    # GKE's default {"ingress":true} and controller-written annotations that
+    # an update leaves unchanged.
+    - expression: >-
+        !has(object.metadata.annotations) || object.metadata.annotations.all(k,
+          k.startsWith('gw.pranalab.ai/') || k == 'kubectl.kubernetes.io/last-applied-configuration' ||
+          (k == 'cloud.google.com/neg' && object.metadata.annotations[k] == '{"ingress":true}') ||
+          (k != 'cloud.google.com/neg' && request.operation == 'UPDATE' && has(oldObject.metadata.annotations) &&
+           k in oldObject.metadata.annotations && oldObject.metadata.annotations[k] == object.metadata.annotations[k]))
+      message: "Service annotations may only be gw.pranalab.ai/*, or cloud.google.com/neg set to {\"ingress\":true}"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -273,7 +305,7 @@ spec:
       matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}
 ---
 # A PDB that selects too much can hold a shared node during a drain or
-# scale-down, so the gateway's PDBs cover one project's trial at a time.
+# scale-down, so the gateway's PDBs cover one incarnation of one project.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -293,8 +325,9 @@ spec:
   validations:
     - expression: >-
         has(object.spec.selector) && has(object.spec.selector.matchLabels) &&
-        object.spec.selector.matchLabels.exists(k, k == 'gw.pranalab.ai/project' && object.spec.selector.matchLabels[k] != '')
-      message: "a PodDisruptionBudget's selector.matchLabels must name one gw.pranalab.ai/project"
+        ['gw.pranalab.ai/project', 'gw.pranalab.ai/incarnation'].all(k,
+          k in object.spec.selector.matchLabels && object.spec.selector.matchLabels[k] != '')
+      message: "a PodDisruptionBudget's selector.matchLabels must name one gw.pranalab.ai/project and one gw.pranalab.ai/incarnation"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -315,10 +348,12 @@ spec:
 #              ({gw.pranalab.ai/sandbox: S, gw.pranalab.ai/net: allowlist}),
 #              is owned by Sandbox S, and has only egress rules to IPv4
 #              ipBlocks outside every reserved range
-#   compose    selects one Compose network of one project
+#   compose    either one Compose network of one project
 #              ({gw.pranalab.ai/project: P, gw.pranalab.ai/cnet-N: "1"}),
-#              and its peers are exactly that same selector; no ipBlocks,
-#              and ingress never opens sandboxd's ports
+#              egress only, or one service on that network (the same plus
+#              gw.pranalab.ai/sandbox), ingress only; peers are exactly the
+#              network's selector, never ipBlocks, and ingress never opens
+#              sandboxd's ports
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -381,10 +416,10 @@ spec:
       message: "an allowlist policy selects exactly {gw.pranalab.ai/sandbox: <name>, gw.pranalab.ai/net: allowlist}"
     - expression: >-
         variables.kind != 'allowlist' || (
-          has(object.metadata.ownerReferences) && 'gw.pranalab.ai/sandbox' in variables.sel &&
-          object.metadata.ownerReferences.exists(o, o.kind == 'Sandbox' && o.apiVersion.startsWith('agents.x-k8s.io/') &&
+          has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 && 'gw.pranalab.ai/sandbox' in variables.sel &&
+          object.metadata.ownerReferences.all(o, o.kind == 'Sandbox' && o.apiVersion.startsWith('agents.x-k8s.io/') &&
             o.name == variables.sel['gw.pranalab.ai/sandbox']))
-      message: "an allowlist policy must have an ownerReference to the Sandbox it selects"
+      message: "an allowlist policy must have exactly one ownerReference, to the Sandbox it selects"
     - expression: >-
         variables.kind != 'allowlist' || (
           size(variables.ingress) == 0 && has(object.spec.policyTypes) && object.spec.policyTypes == ['Egress'] &&
@@ -394,17 +429,31 @@ spec:
       message: "an allowlist policy has only egress rules to IPv4 ipBlocks that do not overlap private, CGNAT, link-local (metadata), loopback, multicast or cluster ranges"
     - expression: >-
         variables.kind != 'compose' || (
-          size(variables.sel) == 2 && !has(object.spec.podSelector.matchExpressions) &&
+          !has(object.spec.podSelector.matchExpressions) &&
           'gw.pranalab.ai/project' in variables.sel && variables.sel['gw.pranalab.ai/project'] != '' &&
-          variables.sel.exists(k, k.startsWith('gw.pranalab.ai/cnet-') && variables.sel[k] == '1'))
-      message: "a compose policy selects exactly {gw.pranalab.ai/project: <project>, gw.pranalab.ai/cnet-<network>: \"1\"}"
+          size(variables.sel.filter(k, k.startsWith('gw.pranalab.ai/cnet-'))) == 1 &&
+          variables.sel.all(k, !k.startsWith('gw.pranalab.ai/cnet-') || variables.sel[k] == '1') &&
+          (size(variables.sel) == 2 ||
+           (size(variables.sel) == 3 && 'gw.pranalab.ai/sandbox' in variables.sel && variables.sel['gw.pranalab.ai/sandbox'] != '')))
+      message: "a compose policy selects {gw.pranalab.ai/project, one gw.pranalab.ai/cnet-<network>: \"1\"} (the network), or that plus gw.pranalab.ai/sandbox (one service)"
+    # The network policy carries the members' egress to each other; each
+    # service's own ingress policy opens its exposed ports on that service
+    # only.
+    - expression: >-
+        variables.kind != 'compose' || (
+          size(variables.sel) == 2
+          ? (size(variables.ingress) == 0 && has(object.spec.policyTypes) && object.spec.policyTypes == ['Egress'])
+          : (size(variables.egress) == 0 && has(object.spec.policyTypes) && object.spec.policyTypes == ['Ingress']))
+      message: "a compose network policy has only egress rules, and a compose service policy only ingress rules"
     - expression: >-
         variables.kind != 'compose' || (
           variables.ingress.all(r, r.from.all(p, has(p.podSelector) && !has(p.ipBlock) && !has(p.namespaceSelector) &&
-            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && p.podSelector.matchLabels == variables.sel)) &&
+            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && size(p.podSelector.matchLabels) == 2 &&
+            p.podSelector.matchLabels.all(k, k != 'gw.pranalab.ai/sandbox' && k in variables.sel && variables.sel[k] == p.podSelector.matchLabels[k]))) &&
           variables.egress.all(r, r.to.all(p, has(p.podSelector) && !has(p.ipBlock) && !has(p.namespaceSelector) &&
-            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && p.podSelector.matchLabels == variables.sel)))
-      message: "a compose policy's peers must be exactly its own selector (same project and network); no ipBlock or namespaceSelector"
+            has(p.podSelector.matchLabels) && !has(p.podSelector.matchExpressions) && size(p.podSelector.matchLabels) == 2 &&
+            p.podSelector.matchLabels.all(k, k != 'gw.pranalab.ai/sandbox' && k in variables.sel && variables.sel[k] == p.podSelector.matchLabels[k]))))
+      message: "a compose policy's peers must be exactly its network's selector (same project and cnet label); no ipBlock or namespaceSelector"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

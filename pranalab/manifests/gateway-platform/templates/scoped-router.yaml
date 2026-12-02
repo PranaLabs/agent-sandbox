@@ -100,12 +100,12 @@ spec:
           podSelector:
             matchExpressions: [{key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}]
       ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
-    # sandboxd in sandbox-gw only.
+    # sandboxd in sandbox-gw only, on its ports (sandbox-gateway ADR 0009).
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.sandboxNamespace }}}}
           podSelector:
             matchExpressions: [{key: agents.x-k8s.io/sandbox-name-hash, operator: Exists}]
-      ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]
+      ports: [{{- range $i, $p := .Values.sandboxdPorts }}{{ if $i }}, {{ end }}{port: {{ $p }}, protocol: TCP}{{- end }}]
     # The API server, for the Pod cache's list and watch.
     - to: [{ipBlock: {cidr: {{ .Values.cluster.apiServerEndpoint }}}}]
       ports: [{port: 443, protocol: TCP}]

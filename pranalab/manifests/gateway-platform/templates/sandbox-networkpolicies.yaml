@@ -56,7 +56,8 @@ spec:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
 ---
-# sandboxd's REST (8080) and gRPC (9090) ports, from the routers and from the
+# sandboxd's REST and gRPC ports (sandboxdPorts: 48080 and 48090, sandbox-gateway
+# ADR 0009), from the routers and from the
 # gateway's namespace.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -77,8 +78,9 @@ spec:
         {{- end }}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
       ports:
-        - {port: 8080, protocol: TCP}
-        - {port: 9090, protocol: TCP}
+        {{- range .Values.sandboxdPorts }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
