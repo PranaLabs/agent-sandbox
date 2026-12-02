@@ -1,0 +1,16 @@
+# One ClusterIP Service per Compose service, created before any Sandbox so
+# that its VIP can go into every Sandbox's hostAliases. It selects the
+# service's Pod by the compose labels, not by the controller's name hash, so
+# it does not depend on how the controller names the Pod. It has the
+# Sandbox's name; the controller leaves an unowned Service of that name alone
+# while spec.service is unset.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${TRIAL}-${SVC_DNS}
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: ${SVC}}
+spec:
+  type: ClusterIP
+  selector: {compose-project: ${TRIAL}, compose-service: ${SVC}}
+  ports: ${PORTS}

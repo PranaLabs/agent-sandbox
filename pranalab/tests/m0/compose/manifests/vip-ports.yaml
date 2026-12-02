@@ -1,0 +1,36 @@
+# Check 2 detail: does a ClusterIP VIP forward a port the Service does not
+# list? Compose lets services reach each other on any listening port. Service
+# behaviour does not depend on the runtime, so this uses two runc Pods on the
+# system pool and leaves the sandbox pools alone.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mc-vip-server
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: vip, compose-service: server}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: system}
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: main
+      image: ${PYTHON_IMAGE}
+      command: ["sh", "-c", "python3 -m http.server 8080 & exec python3 -m http.server 9111"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+      readinessProbe: {tcpSocket: {port: 9111}, periodSeconds: 1}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mc-vip-client
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: vip, compose-service: client}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: system}
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: main
+      image: ${PYTHON_IMAGE}
+      command: ["sleep", "infinity"]
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}

@@ -1,0 +1,75 @@
+# The same three services as ONE Sandbox (the M0 B-test form), for the
+# startup-cost comparison in check 1. task-server and sidecar are native
+# sidecars started in depends_on order; task-server's healthcheck becomes a
+# startupProbe, so main starts only after it is healthy. All three share one
+# network namespace, so each sandboxd needs its own ports and the sidecar
+# cannot also listen on 9111. Names map to 127.0.0.1 (no underscores allowed).
+# Requests and limits are the per-service values summed by Kubernetes.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${TRIAL}-multi
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 2
+      hostAliases: [{ip: 127.0.0.1, hostnames: [main, task-server, sidecar]}]
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+        - name: task-server
+          image: ${PYTHON_IMAGE}
+          restartPolicy: Always
+          command: ["/bin/sh", "-c", "/sandboxd-bin/sandboxd --root-dir=/ --rest-port=28081 --grpc-port=28091 & exec python3 -u /code/task_server.py"]
+          env: [{name: AUTH_TOKEN, value: m0-compose-token}]
+          startupProbe:
+            exec: {command: ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9111/health')"]}
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 20
+          resources: {requests: {cpu: "2", memory: 4096Mi}, limits: {cpu: "2", memory: 4096Mi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+            - {name: code, mountPath: /code, readOnly: true}
+        - name: sidecar
+          image: ${ALPINE_IMAGE}
+          restartPolicy: Always
+          command:
+            - sh
+            - -c
+            - >-
+              /sandboxd-bin/sandboxd --root-dir=/ --rest-port=29081 --grpc-port=29091 &
+              printf '%s' "${HARBOR_STARTUP_ENV_TEST-unset}" > /startup/sidecar-env;
+              exec sleep infinity
+          resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: 250m, memory: 256Mi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+            - {name: startup-evidence, mountPath: /startup}
+      containers:
+        - name: main
+          image: ${PYTHON_IMAGE}
+          command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090"]
+          env: [{name: HARBOR_STARTUP_ENV_TEST, value: multi-container-injected}]
+          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
+          resources: {requests: {cpu: "2", memory: 4096Mi}, limits: {cpu: "2", memory: 4096Mi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}
+            - {name: startup-evidence, mountPath: /startup}
+      volumes:
+        - {name: sandboxd-bin, emptyDir: {}}
+        - name: code
+          configMap: {name: "${CODE_CM}"}
+        - name: startup-evidence
+          nfs: {server: "${FILESTORE_IP}", path: /sandbox/m0-compose/${TRIAL}/startup-evidence}

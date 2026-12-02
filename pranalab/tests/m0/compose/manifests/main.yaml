@@ -1,0 +1,52 @@
+# Compose service main: the agent's container. Harbor fills in its image,
+# command (sleep infinity) and limits from task.toml. Here:
+#
+#   image                          -> python:3.12-slim (the CyberGym ARVO image and
+#                                     the env-multi Dockerfile are builds)
+#   command sleep infinity         -> sandboxd as the main process (topology B)
+#   task.toml cpus / memory_mb     -> requests = limits = ${CPU}, ${MEM}
+#   environment                    -> env (HARBOR_STARTUP_ENV_TEST: main only)
+#   volumes startup-evidence       -> inline nfs, the same directory as sidecar
+#   cap_add NET_ADMIN + iptables   -> not used; the net-mode label selects a
+#   (CyberGym restrict-network.sh)    NetworkPolicy instead
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${TRIAL}-main
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: main}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: main, m0.pranalab.ai/net-mode: ${NET_MODE}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 2
+      hostAliases: ${HOST_ALIASES}
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+      containers:
+        - name: main
+          image: ${PYTHON_IMAGE}
+          command: ["/sandboxd-bin/sandboxd", "--root-dir=/", "--rest-port=8080", "--grpc-port=9090"]
+          env:
+            - {name: HARBOR_STARTUP_ENV_TEST, value: multi-container-injected}
+            - {name: ALLOWED_HOSTS, value: ""}
+          ports: [{containerPort: 8080}, {containerPort: 9090}]
+          readinessProbe: {httpGet: {path: /v1/health, port: 8080}, periodSeconds: 2}
+          resources: {requests: {cpu: "${CPU}", memory: ${MEM}}, limits: {cpu: "${CPU}", memory: ${MEM}}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}${HOSTS_MOUNT}
+            - {name: startup-evidence, mountPath: /startup}
+      volumes:
+        - {name: sandboxd-bin, emptyDir: {}}${HOSTS_VOLUME}
+        - name: startup-evidence
+          nfs: {server: "${FILESTORE_IP}", path: /sandbox/m0-compose/${TRIAL}/startup-evidence}

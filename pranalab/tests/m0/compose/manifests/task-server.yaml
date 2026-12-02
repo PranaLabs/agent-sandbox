@@ -1,0 +1,56 @@
+# Compose service task-server of the CyberGym adapter
+# (adapters/cybergym/template/environment/docker-compose.yaml), renamed to
+# task_server for this test so that one service name has an underscore.
+#
+#   build: ./task-server          -> python:3.12-slim running the adapter's own
+#                                    task_server.py from ConfigMap ${TRIAL}-task-server-code
+#                                    (the real image adds the ARVO vul/fix
+#                                    binaries; /health does not need them)
+#   environment AUTH_TOKEN        -> env
+#   expose 9111                   -> Service ${TRIAL}-task-server port 9111
+#   deploy.resources.limits       -> requests = limits = 2 CPU, 4096Mi
+#   healthcheck (3s/5s/20)        -> readinessProbe
+# sandboxd runs next to the service process (topology B) on 8080/9090.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${TRIAL}-task-server
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: task_server}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: task_server, m0.pranalab.ai/net-mode: ${NET_MODE}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 2
+      hostAliases: ${HOST_ALIASES}
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+      containers:
+        - name: task-server
+          image: ${PYTHON_IMAGE}
+          command: ["/bin/sh", "-c", "/sandboxd-bin/sandboxd --root-dir=/ --rest-port=8080 --grpc-port=9090 & exec python3 -u /code/task_server.py"]
+          env: [{name: AUTH_TOKEN, value: m0-compose-token}]
+          ports: [{containerPort: 9111}, {containerPort: 8080}, {containerPort: 9090}]
+          readinessProbe:
+            exec: {command: ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9111/health')"]}
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 20
+          resources: {requests: {cpu: "2", memory: 4096Mi}, limits: {cpu: "2", memory: 4096Mi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}${HOSTS_MOUNT}
+            - {name: code, mountPath: /code, readOnly: true}
+      volumes:
+        - {name: sandboxd-bin, emptyDir: {}}${HOSTS_VOLUME}
+        - name: code
+          configMap: {name: "${TRIAL}-task-server-code"}

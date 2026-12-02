@@ -1,0 +1,22 @@
+# The Compose project's network: Pods of one compose-project reach each
+# other on any port, and the router reaches sandboxd in every one of them.
+# NetworkPolicies add up, so a service's own egress mode (the M0 policies in
+# ../manifests/c-netpol.yaml, selected by m0.pranalab.ai/net-mode) still
+# decides what it reaches outside the project.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${TRIAL}-project
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}}
+spec:
+  podSelector: {matchLabels: {compose-project: ${TRIAL}}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {compose-project: ${TRIAL}}}}]
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agent-sandbox-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: sandbox-router}}
+      ports: [{port: 8080, protocol: TCP}, {port: 9090, protocol: TCP}]
+  egress:
+    - to: [{podSelector: {matchLabels: {compose-project: ${TRIAL}}}}]

@@ -1,0 +1,24 @@
+# A runc Pod on the system pool that mounts the whole share inline. It stands
+# in for the Harbor worker: it creates and chowns each trial's volume
+# directories before the trial, reads what the services wrote (check 6), and
+# removes m0-compose/ at cleanup.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mc-nfs-worker
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose}
+spec:
+  nodeSelector: {cloud.google.com/gke-nodepool: system}
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: main
+      image: ${PYTHON_IMAGE}
+      command: ["sleep", "infinity"]
+      securityContext: {runAsUser: 0}
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 512Mi}}
+      volumeMounts: [{name: share, mountPath: /mnt/share}]
+  volumes:
+    - name: share
+      nfs: {server: "${FILESTORE_IP}", path: /sandbox}

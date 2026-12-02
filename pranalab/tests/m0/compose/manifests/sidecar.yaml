@@ -1,0 +1,57 @@
+# Compose service sidecar of the environment-env-multi example task
+# (examples/tasks/environment-env-multi/environment/docker-compose.yaml):
+#
+#   image alpine:3.21             -> the same image from mirror.gcr.io, pinned
+#   command                       -> unchanged, after sandboxd starts
+#   volumes startup-evidence      -> inline nfs ${FILESTORE_IP}:/sandbox/m0-compose/${TRIAL}/startup-evidence
+#   (no resources)                -> requests = limits = 250m, 256Mi (a default)
+#   (no healthcheck)              -> no readinessProbe: Ready once started
+#
+# Test addition: a second sandboxd REST listener on 9111, the port that
+# task-server also listens on, to show that two services can use one port.
+# SAME_PORT=1 turns it on; the env-multi task itself does not need it.
+apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: ${TRIAL}-sidecar
+  namespace: sandbox-poc
+  labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: sidecar}
+spec:
+  podTemplate:
+    metadata:
+      labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: sidecar, m0.pranalab.ai/net-mode: ${NET_MODE}}
+    spec:
+      runtimeClassName: gvisor
+      nodeSelector: {cloud.google.com/gke-nodepool: gvisor}
+      tolerations: [{key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule}]
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      terminationGracePeriodSeconds: 2
+      hostAliases: ${HOST_ALIASES}
+      initContainers:
+        - name: install-sandboxd
+          image: ${SANDBOXD_IMAGE}
+          command: ["/bin/sh", "-c", "cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd"]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          volumeMounts: [{name: sandboxd-bin, mountPath: /sandboxd-bin}]
+      containers:
+        - name: sidecar
+          image: ${ALPINE_IMAGE}
+          command:
+            - sh
+            - -c
+            - >-
+              /sandboxd-bin/sandboxd --root-dir=/ --rest-port=8080 --grpc-port=9090 &
+              if [ "$SAME_PORT" = 1 ]; then /sandboxd-bin/sandboxd --root-dir=/tmp --rest-port=9111 --grpc-port=9112 & fi;
+              printf '%s' "${HARBOR_STARTUP_ENV_TEST-unset}" > /startup/sidecar-env;
+              exec sleep infinity
+          env: [{name: SAME_PORT, value: "${SAME_PORT}"}]
+          ports: [{containerPort: 8080}, {containerPort: 9090}]
+          resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: 250m, memory: 256Mi}}
+          volumeMounts:
+            - {name: sandboxd-bin, mountPath: /sandboxd-bin, readOnly: true}${HOSTS_MOUNT}
+            - {name: startup-evidence, mountPath: /startup}
+      volumes:
+        - {name: sandboxd-bin, emptyDir: {}}${HOSTS_VOLUME}
+        - name: startup-evidence
+          nfs: {server: "${FILESTORE_IP}", path: /sandbox/m0-compose/${TRIAL}/startup-evidence}
