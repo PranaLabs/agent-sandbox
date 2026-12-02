@@ -23,7 +23,8 @@ crender() {
   local f=$1; shift
   ( for kv in "$@"; do export "${kv?}"; done
     vars="$(grep -o '\${[A-Z_0-9]*}' "$COMPOSE_DIR/manifests/$f" | sort -u | tr -d '\n')"
-    envsubst "$vars" <"$COMPOSE_DIR/manifests/$f" )
+    envsubst "$vars" <"$COMPOSE_DIR/manifests/$f" \
+      | sed "s|m0.pranalab.ai/test: compose\b|m0.pranalab.ai/test: ${COMPOSE_TEST:-compose}|" )
 }
 
 # capply FILE [VAR=VALUE ...]: render, keep a copy under RESULTS, apply.
@@ -41,7 +42,7 @@ svc_dns() { echo "${1//_/-}"; }
 # create_service TRIAL SERVICE PORT
 create_service() {
   local port=$3
-  capply service.yaml TRIAL="$1" SVC="$2" SVC_DNS="$(svc_dns "$2")" \
+  capply service.yaml TRIAL="$1" SVC="$2" SVC_DNS="$(svc_dns "$2")" PNR="${PNR:-false}" \
     PORTS="[{name: p$port, port: $port, targetPort: $port, protocol: TCP}]"
 }
 
@@ -75,7 +76,7 @@ host_entries() {
   if [[ " $* " == *_* && ${KEEP_UNDERSCORE:-0} != 1 ]]; then
     printf '%b' "$hosts" >"$RESULTS/$trial-hosts"
     k -n "$NS" create configmap "$trial-hosts" --from-file=hosts="$RESULTS/$trial-hosts" --dry-run=client -o yaml \
-      | k label --local -f - "$RUN_LABEL=compose" "compose-project=$trial" -o yaml | k apply -f - >&2
+      | k label --local -f - "$RUN_LABEL=${COMPOSE_TEST:-compose}" "compose-project=$trial" -o yaml | k apply -f - >&2
     HOST_ALIASES="[]"
     HOSTS_MOUNT=$'\n            - {name: hosts, mountPath: /etc/hosts, subPath: hosts, readOnly: true}'
     HOSTS_VOLUME=$'\n        - {name: hosts, configMap: {name: '"$trial"$'-hosts}}'
@@ -118,7 +119,7 @@ prepare_trial() {
   local t=$1
   kx mc-nfs-worker main "mkdir -p /mnt/share/m0-compose/$t/startup-evidence && chown 1000:1000 /mnt/share/m0-compose/$t/startup-evidence"
   k -n "$NS" create configmap "$t-task-server-code" --from-file=task_server.py="$TASK_SERVER_PY" --dry-run=client -o yaml \
-    | k label --local -f - "$RUN_LABEL=compose" "compose-project=$t" -o yaml | k apply -f - >&2
+    | k label --local -f - "$RUN_LABEL=${COMPOSE_TEST:-compose}" "compose-project=$t" -o yaml | k apply -f - >&2
   capply project-netpol.yaml TRIAL="$t"
 }
 

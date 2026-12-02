@@ -12,5 +12,6 @@ metadata:
   labels: {m0.pranalab.ai/test: compose, compose-project: ${TRIAL}, compose-service: ${SVC}}
 spec:
   type: ClusterIP
+  publishNotReadyAddresses: ${PNR}
   selector: {compose-project: ${TRIAL}, compose-service: ${SVC}}
   ports: ${PORTS}
